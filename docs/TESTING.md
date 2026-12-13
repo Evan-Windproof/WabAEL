@@ -62,3 +62,9 @@ Example.com, ArchWiki, kernel.org, evanwindproof.top and a DuckDuckGo Lite
 query ended with receive errors. These paths remain unverified. No TLS
 checks were disabled. The CI definition targets Debian and Arch with
 GCC and Clang. Local success is not evidence of a hosted run.
+
+The [first hosted run](https://github.com/Evan-Windproof/WabAEL/actions/runs/49147702419)
+passed all four compiler and distribution combinations at 8d37df0,
+including the final PTY helper. GCC jobs included the analyzer, sanitizer
+suite and short generator check. GitHub reported a Node 20 deprecation
+warning for checkout. The workflow now pins checkout v7.0.1 for Node 24.
