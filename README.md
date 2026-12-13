@@ -48,6 +48,25 @@ wabael --search-url 'https://search.example.org/search?q={query}'
 wabael --search 'operating system development'
 ```
 
+## Forms, downloads and response information
+
+Tab and Shift+Tab focus links and form controls. Enter opens a field or
+activates a button. Space toggles a focused checkbox or radio button.
+WabAEL supports explicit GET and URL-encoded POST submissions and masks
+password input. Press `U` to respond to a Basic Authentication challenge
+over verified HTTPS. See [Forms](docs/FORMS.md).
+
+Press `W` to save a link or an offered attachment, `M` to open
+`wabael://downloads`, and `i` to inspect a loaded page. Page information
+shows response metadata locally and omits query strings and fragments.
+Downloads use a streaming transfer and remain on disk in private mode.
+See [Downloads](docs/DOWNLOADS.md).
+
+Cookies are enabled by default for the current process. Set
+`[privacy] cookies = disabled` or use `--no-cookies` to disable them.
+Clear session cookies from `wabael://data` using `D`.
+See [Privacy](docs/PRIVACY.md).
+
 ## Tabbed Browsing
 
 Each tab retains its page, URL, title, history, reading position, selected
@@ -209,12 +228,11 @@ limit, certificate validation, and redirect limits.
 
 ## Development Status
 
-Phase 5 is version `0.5.0-dev`. The verification suite covers legacy
-CLI behavior, UTF-8 paste, isolated XDG profiles, local-data workflows,
-and lazy session restore. The regular and ASan/UBSan suites passed on
-Debian 13 and in an Arch Linux container. DuckDuckGo Lite live results
-remain unverified.
-Local fixtures cover search and result navigation.
+Phase 6 is version `0.6.0-dev`. The verification suite includes local
+HTTP and HTTPS fixtures for forms, cookies, Basic Authentication,
+response information, and downloads, as well as the earlier CLI,
+PTY, Unicode paste, and isolated-profile tests. Run `make test`
+with Python 3 and the OpenSSL command-line tool available.
 
 See [Architecture](docs/ARCHITECTURE.md) for the data flow and ownership rules.
 

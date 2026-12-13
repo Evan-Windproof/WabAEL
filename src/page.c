@@ -1,5 +1,6 @@
 #include "page.h"
 #include "utils.h"
+#include "cookies.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -70,13 +71,17 @@ struct browser_page *page_create(struct http_response *response, char error[HTTP
     response->url = NULL;
     page->status = response->status;
     page->https = response->https;
+    page->meta = response->meta;
+    page->cookie_epoch = cookies_generation();
     return page;
 }
 
 size_t page_memory(const struct browser_page *page)
 {
     const struct rendered_page *doc = &page->document;
-    return sizeof(*page) + (page->url ? strlen(page->url) + 1 : 0) +
+    size_t forms = doc->forms ? doc->forms->bytes * 2 +
+                   doc->forms->control_count * (sizeof(struct form_control) + FORM_VALUE_LIMIT) : 0;
+    return forms + sizeof(*page) + (page->url ? strlen(page->url) + 1 : 0) +
            doc->text_capacity + doc->span_capacity * sizeof(*doc->spans) +
            doc->link_capacity * sizeof(*doc->links) + doc->link_bytes +
            doc->anchor_capacity * sizeof(*doc->anchors) + doc->anchor_bytes;

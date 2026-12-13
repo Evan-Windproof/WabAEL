@@ -2,6 +2,7 @@
 #include "profile.h"
 #include "home.h"
 #include "utils.h"
+#include "cookies.h"
 
 #include <curl/curl.h>
 #include <errno.h>
@@ -29,6 +30,7 @@ void profile_apply(struct browser_profile *profile, const struct browser_config 
         profile->config.restore_session = false;
     }
     http_configure_limits(config->connect_timeout, config->request_timeout, config->max_redirects);
+    cookies_configure(!profile->no_cookies && !strcmp(config->cookies, "session"));
     ++profile->theme_revision;
 }
 

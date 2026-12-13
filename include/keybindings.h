@@ -15,7 +15,7 @@
 #define PASTE_START (KEY_MAX + 7)
 #define PASTE_END (KEY_MAX + 8)
 
-#define BIND_ACTIONS 30
+#define BIND_ACTIONS 34
 #define BIND_MAX 6
 struct key_bindings {
     int keys[BIND_ACTIONS][BIND_MAX];

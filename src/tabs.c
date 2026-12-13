@@ -78,7 +78,7 @@ bool tabs_new(struct browser_tabs *tabs, const char *url)
 void tabs_load_current(struct browser_tabs *tabs)
 {
     struct browser_tab *tab = tabs_current(tabs);
-    if (tab && tab->deferred && !tabs->store.loading_tab) {
+    if (tab && tab->deferred && !tabs->store.loading_tab && !tabs->store.downloads.request) {
         tab->deferred = false;
         navigation_reload(&tab->nav);
     }
@@ -130,6 +130,7 @@ bool tabs_save(const struct browser_tabs *tabs)
     for (size_t i = 0; i < tabs->count; ++i) {
         const struct browser_tab *tab = tabs->items[i];
         const struct history_entry *entry = navigation_entry(&tab->nav);
+        if (entry && entry->no_replay) continue;
         const char *source = entry ? entry->final_url : tab->deferred ? tab->initial_url : NULL;
         if (!source) {
             continue;
@@ -195,6 +196,8 @@ void tabs_close(struct browser_tabs *tabs)
 
 void tabs_free(struct browser_tabs *tabs)
 {
+    download_cancel(&tabs->store.downloads);
+    download_clear(&tabs->store.downloads);
     while (tabs->count) {
         free_tab(tabs->items[--tabs->count]);
     }

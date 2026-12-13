@@ -1,11 +1,12 @@
 #include "local_ui.h"
 #include "utils.h"
+#include "cookies.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 #define RECORD_PAGE_ROWS 32u
-#define ADD_BOOKMARK_ACTION (LOCAL_RESET_KEYS + 1u)
+#define ADD_BOOKMARK_ACTION (LOCAL_DOWNLOAD_RETRY + 1u)
 
 static bool trusted(const struct local_interaction *ui, const struct navigation *nav)
 {
@@ -137,6 +138,12 @@ bool local_select(struct local_interaction *ui, struct navigation *nav, size_t n
         }
         navigation_position(nav)->offset = 0;
         navigation_refresh_local(nav);
+    } else if (ui->action == LOCAL_COOKIES) {
+        confirm(ui, "Clear session cookies? This may sign you out.");
+    } else if (ui->action == LOCAL_DOWNLOAD_CANCEL) {
+        confirm(ui, "Cancel the active download?");
+    } else if (ui->action == LOCAL_DOWNLOAD_CLEAR) {
+        confirm(ui, "Clear finished task records?");
     } else if (ui->action == LOCAL_CACHE) {
         confirm(ui, "Clear memory cache?");
     } else if (nav->store->profile->private_mode) {
@@ -183,6 +190,10 @@ void local_bookmark(struct local_interaction *ui, struct navigation *nav, struct
         return;
     }
     const struct history_entry *entry = navigation_entry(nav);
+    if (entry->no_replay) {
+        note(nav, "This response is excluded from bookmarks", true);
+        return;
+    }
     char *url = profile_url(entry->final_url, false);
     if (!url) {
         note(nav, "Bookmark URL is invalid or contains credentials", true);
@@ -239,6 +250,24 @@ void local_submit(struct local_interaction *ui, struct navigation *nav, const ch
         nav->local.offset = 0;
         navigation_position(nav)->offset = 0;
         navigation_refresh_local(nav);
+        return;
+    case LOCAL_COOKIES: {
+        bool ok = cookies_clear();
+        navigation_sync_cookies(nav->store);
+        refresh_note(nav, ok ? "Session cookies cleared" : "Unable to clear session cookies", !ok);
+        return;
+    }
+    case LOCAL_DOWNLOAD_CANCEL:
+        if (!nav->store->downloads.request) {
+            refresh_note(nav, "No active download", false);
+            return;
+        }
+        download_cancel(&nav->store->downloads);
+        refresh_note(nav, "Download cancelled", false);
+        return;
+    case LOCAL_DOWNLOAD_CLEAR:
+        download_clear(&nav->store->downloads);
+        refresh_note(nav, "Finished task records cleared", false);
         return;
     case LOCAL_CACHE:
         cache_clear(&nav->store->cache);

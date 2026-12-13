@@ -22,7 +22,9 @@
 #define MIN_ROWS 7
 #define MIN_COLUMNS 24
 #define NUMBER_DIGITS 10
-enum input_mode { BROWSING, ADDRESS_EDIT, FIND_EDIT, NUMBER_EDIT };
+enum input_mode { BROWSING, ADDRESS_EDIT, FIND_EDIT, NUMBER_EDIT, FIELD_EDIT,
+                   CHOICE_EDIT, FORM_CONFIRM, DOWNLOAD_EDIT, DOWNLOAD_CONFIRM,
+                   AUTH_USER, AUTH_PASSWORD, REFRESH_CONFIRM };
 
 struct view {
     size_t top;
@@ -40,6 +42,12 @@ struct view {
     struct paste_input paste;
     enum input_mode mode;
     struct text_input editor;
+    struct form_submission submission;
+    size_t control, option;
+    bool choices[FORM_OPTION_LIMIT];
+    char web_prompt[STORAGE_PATH + 96], download_path[STORAGE_PATH];
+    char *download_url;
+    char username[513];
     char number[NUMBER_DIGITS + 1];
     size_t digits;
 };
@@ -171,6 +179,14 @@ static void draw_line(int y, unsigned width, const struct rendered_page *page,
                 style.attrs |= A_UNDERLINE | A_BOLD;
             }
         }
+        if (kind & RENDER_LINK && page->spans[span].link && page->forms) {
+            const struct render_link *link = &page->links[page->spans[span].link - 1];
+            if (link->action == FORM_CONTROL_ACTION && offset == link->offset + 1) {
+                const struct form_control *control = &page->forms->controls[link->value];
+                if (control->checked && control->type == CONTROL_CHECK) glyph.text[0] = L'x';
+                if (control->checked && control->type == CONTROL_RADIO) glyph.text[0] = L'o';
+            }
+        }
         offset = next;
         if (glyph.columns > width - column) {
             break;
@@ -243,7 +259,7 @@ static size_t selected_link(const struct navigation *nav)
 static void sync_view(struct view *view, const struct navigation *nav)
 {
     const struct history_entry *entry = navigation_entry(nav);
-    view->detail = view->local.mode != LOCAL_IDLE || view->exit_confirm || nav->pending.request || view->mode == NUMBER_EDIT || view->mode == FIND_EDIT ||
+    view->detail = view->local.mode != LOCAL_IDLE || view->exit_confirm || nav->pending.request || (view->mode != BROWSING && view->mode != ADDRESS_EDIT) ||
                    nav->message[0] || selected_link(nav) || view->find_active;
     view->top = entry ? scroll_move(layout_line_at(&nav->layout, entry->position.offset),
                                    nav->layout.count, visible_rows(view), 0, true) : 0;
@@ -270,8 +286,43 @@ static void draw_editor(int row, unsigned start, unsigned width, const struct te
         columns += (unsigned)cells;
         offset = previous;
     }
-    draw_label(row, start, width, input->text + offset, style);
+    size_t visible = strcspn(input->text + offset, "\r\n");
+    if (input->text[offset + visible]) {
+        char line[INPUT_LIMIT + 1];
+        memcpy(line, input->text + offset, visible);
+        line[visible] = 0;
+        draw_label(row, start, width, line, style);
+    } else {
+        draw_label(row, start, width, input->text + offset, style);
+    }
     move(row, (int)(start + columns));
+}
+
+static struct form_control *control_at(const struct navigation *nav, size_t number)
+{
+    if (!nav->page || !nav->page->document.forms || !number ||
+        number > nav->page->document.link_count) return NULL;
+    const struct render_link *link = &nav->page->document.links[number - 1];
+    return link->action == FORM_CONTROL_ACTION ? &nav->page->document.forms->controls[link->value] : NULL;
+}
+
+static void draw_mask(int row, unsigned start, unsigned width, const struct text_input *input,
+                      struct theme_style style)
+{
+    size_t left = 0, right = 0;
+    for (size_t i = 0; i < input->length; ++i) {
+        if (((unsigned char)input->text[i] & 0xc0) != 0x80) {
+            if (i < input->cursor) ++left;
+            else ++right;
+        }
+    }
+    if (left >= width - start) left = width - start - 1;
+    if (right > width - start - left) right = width - start - left;
+    char mask[INPUT_LIMIT + 1];
+    memset(mask, '*', left + right);
+    mask[left + right] = 0;
+    draw_label(row, start, width, mask, style);
+    move(row, (int)(start + left));
 }
 
 static void draw_detail(struct view *view, const struct browser_tab *tab, const struct theme *theme)
@@ -281,6 +332,29 @@ static void draw_detail(struct view *view, const struct browser_tab *tab, const 
     unsigned width = (unsigned)view->width;
     if (view->exit_confirm) {
         draw_label(row, 0, width, "Quit WabAEL? [y/N]", theme->roles[THEME_WARNING]);
+    } else if (view->mode == FORM_CONFIRM || view->mode == DOWNLOAD_CONFIRM || view->mode == REFRESH_CONFIRM) {
+        draw_label(row, 0, width, view->web_prompt, theme->roles[THEME_WARNING]);
+    } else if (view->mode == FIELD_EDIT || view->mode == DOWNLOAD_EDIT ||
+               view->mode == AUTH_USER || view->mode == AUTH_PASSWORD) {
+        struct form_control *control = control_at(nav, view->control);
+        unsigned x = draw_label(row, 0, width / 2, view->web_prompt, theme->roles[THEME_LABEL]);
+        x = draw_label(row, x, width - 1, " ", theme->roles[THEME_LABEL]);
+        if (view->mode == AUTH_PASSWORD || (view->mode == FIELD_EDIT && control &&
+            control->type == CONTROL_PASSWORD)) {
+            draw_mask(row, x, width, &view->editor, theme->roles[THEME_TEXT]);
+        } else {
+            draw_editor(row, x, width, &view->editor, theme->roles[THEME_TEXT]);
+        }
+    } else if (view->mode == CHOICE_EDIT) {
+        const struct form_control *control = control_at(nav, view->control);
+        if (control && view->option < control->option_count) {
+            const struct form_option *option = &control->options[view->option];
+            char prompt[360];
+            snprintf(prompt, sizeof(prompt), "Option %zu/%zu %s %s%s", view->option + 1,
+                     control->option_count, view->choices[view->option] ? "[x]" : "[ ]",
+                     option->label ? option->label : "", option->disabled ? " (disabled)" : "");
+            draw_label(row, 0, width, prompt, theme->roles[THEME_SELECTED]);
+        }
     } else if (view->local.mode == LOCAL_CONFIRMING) {
         draw_label(row, 0, width, view->local.prompt, theme->roles[THEME_WARNING]);
     } else if (view->local.mode == LOCAL_EDITING) {
@@ -289,7 +363,8 @@ static void draw_detail(struct view *view, const struct browser_tab *tab, const 
         draw_editor(row, x, width, &view->editor, theme->roles[THEME_TEXT]);
     } else if (nav->pending.request) {
         unsigned x = draw_label(row, 0, width, "Loading ", theme->roles[THEME_WARNING]);
-        draw_label(row, x, width, nav->pending.url, theme->roles[THEME_LABEL]);
+        draw_label(row, x, width, nav->pending.no_replay ? "confirmed request" :
+                   nav->pending.url, theme->roles[THEME_LABEL]);
     } else if (view->mode == FIND_EDIT) {
         unsigned x = draw_label(row, 0, width, "Find: ", theme->roles[THEME_LABEL]);
         draw_editor(row, x, width, &view->editor, theme->roles[THEME_TEXT]);
@@ -301,6 +376,32 @@ static void draw_detail(struct view *view, const struct browser_tab *tab, const 
         draw_label(row, 0, width, nav->message, theme->roles[nav->error ? THEME_ERROR : THEME_LABEL]);
     } else if (selected_link(nav)) {
         const struct render_link *link = &nav->page->document.links[selected_link(nav) - 1];
+        const struct form_control *control = control_at(nav, selected_link(nav));
+        if (control) {
+            if (control->type == CONTROL_PASSWORD) {
+                draw_label(row, 0, width, control->value && *control->value ?
+                           "Password: ******** | Enter to edit" : "Password: [empty] | Enter to edit",
+                           theme->roles[THEME_LABEL]);
+            } else if (control->type == CONTROL_SELECT) {
+                unsigned x = draw_label(row, 0, width, "Selected: ", theme->roles[THEME_LABEL]);
+                bool first = true;
+                for (size_t i = 0; i < control->option_count && x < width; ++i) {
+                    if (!control->options[i].selected) continue;
+                    if (!first) x = draw_label(row, x, width, ", ", theme->roles[THEME_LABEL]);
+                    x = draw_label(row, x, width, control->options[i].label ?
+                                   control->options[i].label : "", theme->roles[THEME_LABEL]);
+                    first = false;
+                }
+            } else if (control->type == CONTROL_TEXT || control->type == CONTROL_NUMBER ||
+                       control->type == CONTROL_AREA) {
+                unsigned x = draw_label(row, 0, width, control->readonly ? "Read-only: " : "Value: ",
+                                        theme->roles[THEME_LABEL]);
+                draw_label(row, x, width, control->value ? control->value : "", theme->roles[THEME_TEXT]);
+            } else {
+                draw_label(row, 0, width, "Form control | Enter to activate", theme->roles[THEME_LABEL]);
+            }
+            return;
+        }
         if (link->action && nav->page->source) {
             draw_label(row, 0, width, "Local action | Enter to activate", theme->roles[THEME_LABEL]);
             return;
@@ -402,8 +503,15 @@ static void draw_view(struct view *view, const struct browser_tabs *tabs, const 
     x = draw_label(1, 0, width, "URL: ", theme->roles[THEME_LABEL]);
     const struct history_entry *entry = navigation_entry(nav);
     if (view->mode != ADDRESS_EDIT) {
-        draw_label(1, x, width, entry ? entry->final_url :
-                   nav->initial_url ? nav->initial_url : HOME_URL, theme->roles[THEME_URL]);
+        if (entry && entry->no_replay) {
+            char display[URL_MAX_LENGTH + 1];
+            snprintf(display, sizeof(display), "%.*s",
+                     (int)strcspn(entry->final_url, "?#"), entry->final_url);
+            draw_label(1, x, width, display, theme->roles[THEME_URL]);
+        } else {
+            draw_label(1, x, width, entry ? entry->final_url :
+                       nav->initial_url ? nav->initial_url : HOME_URL, theme->roles[THEME_URL]);
+        }
     }
     if (view->tab_bar) {
         draw_tabs(tabs, width, theme);
@@ -421,6 +529,11 @@ static void draw_view(struct view *view, const struct browser_tabs *tabs, const 
     const char *shortcuts = nav->pending.request ? "Esc Cancel | Q Quit" :
         view->local.mode == LOCAL_EDITING ? "Enter Confirm | Esc Cancel" :
         view->mode == NUMBER_EDIT ? "Enter Open | Esc Cancel" :
+        view->mode == FORM_CONFIRM || view->mode == DOWNLOAD_CONFIRM || view->mode == REFRESH_CONFIRM ? "Y Confirm | N or Esc Cancel" :
+        view->mode == CHOICE_EDIT ? "Up/Down Choose | Space Toggle | Enter Save | Esc Cancel" :
+        view->mode == FIELD_EDIT && control_at(nav, view->control) &&
+            control_at(nav, view->control)->type == CONTROL_AREA ?
+            "Ctrl+O Newline | Enter Save | Esc Cancel" :
         view->mode != BROWSING ? "Enter Confirm | Esc Cancel" :
         width >= 50 ? "Ctrl+L URL | t Tab | / Find | Tab Links | Q Quit" :
         width >= 34 ? "Ctrl+L URL | / Find | t Tab | Q" : "Ctrl+L URL | / Find | Q";
@@ -441,10 +554,12 @@ static void draw_view(struct view *view, const struct browser_tabs *tabs, const 
     }
     draw_label(view->height - 1, 0, width - 1, shortcuts, theme->roles[THEME_LABEL]);
     bool editing = view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT ||
+                   view->mode == FIELD_EDIT || view->mode == DOWNLOAD_EDIT ||
+                   view->mode == AUTH_USER || view->mode == AUTH_PASSWORD ||
                    view->local.mode == LOCAL_EDITING;
     if (view->mode == ADDRESS_EDIT) {
         draw_editor(1, x, width, &view->editor, theme->roles[THEME_URL]);
-    } else if (view->mode == FIND_EDIT || view->local.mode == LOCAL_EDITING) {
+    } else if (editing) {
         draw_detail(view, tab, theme);
     }
     curs_set(editing ? 1 : 0);
@@ -577,7 +692,7 @@ static void start_editor(struct view *view, struct browser_tab *tab, enum input_
 {
     const struct history_entry *entry = navigation_entry(&tab->nav);
     const char *text = mode == FIND_EDIT ? tab->find.query :
-                       entry && !navigation_is_home(&tab->nav) ? entry->final_url :
+                       entry && !entry->no_replay && !navigation_is_home(&tab->nav) ? entry->final_url :
                        !entry && tab->initial_url ? tab->initial_url : "";
     input_set(&view->editor, text);
     view->mode = mode;
@@ -611,16 +726,190 @@ static void accept_editor(struct view *view, struct browser_tab *tab)
     view->mode = BROWSING;
 }
 
+static void clear_web_edit(struct view *view)
+{
+    secure_clear(&view->editor, sizeof(view->editor));
+    secure_clear(&view->paste, sizeof(view->paste));
+    secure_clear(view->username, sizeof(view->username));
+    form_submission_free(&view->submission);
+    secure_free(view->download_url);
+    view->download_url = NULL;
+    view->mode = BROWSING;
+}
+
+static void start_download(struct view *view, struct navigation *nav)
+{
+    char error[HTTP_ERROR_SIZE];
+    if (nav->store->loading_tab) {
+        navigation_message(nav, "Another tab is loading", true);
+    } else if (download_start(&nav->store->downloads, &nav->store->profile->config,
+                              view->download_url, view->download_path, error)) {
+        navigation_local(nav, internal_address(INTERNAL_DOWNLOADS));
+        navigation_message(nav, "Download started | Esc cancels", false);
+    } else {
+        navigation_message(nav, error, true);
+    }
+    clear_web_edit(view);
+}
+
+static void download_editor(struct view *view, struct navigation *nav, const char *url,
+                            const char *disposition, const char *previous_path)
+{
+    clear_web_edit(view);
+    char path[STORAGE_PATH];
+    if (!url || (!previous_path && !download_path(&nav->store->profile->config,
+                                                  url, disposition, path))) {
+        navigation_message(nav, "Choose a web link and configure a download directory", true);
+        return;
+    }
+    view->download_url = profile_url(url, false);
+    if (!view->download_url) {
+        navigation_message(nav, "Invalid download link", true);
+        return;
+    }
+    view->mode = DOWNLOAD_EDIT;
+    input_set(&view->editor, previous_path ? previous_path : path);
+    snprintf(view->web_prompt, sizeof(view->web_prompt), "Save to:");
+}
+
+static void form_activate(struct view *view, struct navigation *nav, size_t number)
+{
+    struct form_control *control = control_at(nav, number);
+    struct forms *forms = nav->page->document.forms;
+    size_t index = (size_t)(control - forms->controls);
+    navigation_message(nav, "", false);
+    view->control = number;
+    switch (control->type) {
+    case CONTROL_CHECK:
+    case CONTROL_RADIO:
+        form_toggle(forms, index);
+        break;
+    case CONTROL_RESET: {
+        bool ok = form_reset(forms, control->owner);
+        navigation_message(nav, ok ? "Form reset" : "Unable to reset form", !ok);
+        break;
+    }
+    case CONTROL_SUBMIT:
+        if (form_prepare(forms, index, nav->page->url, &view->submission, nav->message)) {
+            const char *url = view->submission.url;
+            snprintf(view->web_prompt, sizeof(view->web_prompt), "%s %s%s%.*s",
+                     view->submission.post ? "POST" : "GET",
+                     view->submission.cross_origin ? "[cross-origin] " : "",
+                     view->submission.downgrade ? "[HTTPS to HTTP] " : "",
+                     (int)strcspn(url, "?#"), url);
+            view->mode = FORM_CONFIRM;
+        } else {
+            nav->error = true;
+        }
+        break;
+    case CONTROL_SELECT:
+        if (!control->option_count) {
+            navigation_message(nav, "This list has no options", true);
+            break;
+        }
+        for (size_t i = 0; i < control->option_count; ++i) {
+            view->choices[i] = control->options[i].selected;
+        }
+        view->option = 0;
+        for (size_t i = 0; i < control->option_count; ++i) {
+            if (control->options[i].selected) {
+                view->option = i;
+                break;
+            }
+        }
+        view->mode = CHOICE_EDIT;
+        break;
+    case CONTROL_TEXT:
+    case CONTROL_PASSWORD:
+    case CONTROL_NUMBER:
+    case CONTROL_AREA:
+        if (control->readonly) break;
+        if (!control->value) {
+            navigation_message(nav, "Field is unavailable", true);
+            break;
+        }
+        view->mode = FIELD_EDIT;
+        input_set_lines(&view->editor, control->value, control->type == CONTROL_AREA);
+        view->editor.limit_units = control->limit < FORM_VALUE_LIMIT;
+        view->editor.max_units = control->limit;
+        snprintf(view->web_prompt, sizeof(view->web_prompt), "%s:",
+                 control->type == CONTROL_PASSWORD ? "Password" :
+                 control->label && *control->label ? control->label : *control->name ?
+                 control->name : "Field");
+        break;
+    default:
+        navigation_message(nav, "No supported action for this control", false);
+        break;
+    }
+}
+
+static void auth_editor(struct view *view, struct navigation *nav)
+{
+    if (!nav->offer || !nav->offer_meta.basic || !url_https(nav->offer)) return;
+    clear_web_edit(view);
+    unsigned origin = 8;
+    origin += (unsigned)strcspn(nav->offer + origin, "/?#");
+    snprintf(view->web_prompt, sizeof(view->web_prompt), "Username: %.*s (%s)", (int)origin,
+             nav->offer, nav->offer_meta.realm);
+    view->mode = AUTH_USER;
+}
+
+static void submit_web_edit(struct view *view, struct navigation *nav)
+{
+    const char *value = view->editor.text;
+    if (view->mode == FIELD_EDIT) {
+        struct form_control *control = control_at(nav, view->control);
+        if (control && !form_set(control, value)) navigation_message(nav, "Unable to update field", true);
+        clear_web_edit(view);
+    } else if (view->mode == AUTH_USER) {
+        if (!*value || strchr(value, ':') || strlen(value) >= sizeof(view->username)) {
+            navigation_message(nav, "Enter a username without a colon", true);
+            snprintf(view->web_prompt, sizeof(view->web_prompt), "Username without a colon:");
+            return;
+        }
+        strcpy(view->username, value);
+        secure_clear(&view->editor, sizeof(view->editor));
+        snprintf(view->web_prompt, sizeof(view->web_prompt), "Password:");
+        view->mode = AUTH_PASSWORD;
+    } else if (view->mode == AUTH_PASSWORD) {
+        ++nav->auth_attempts;
+        navigation_request(nav, nav->offer, &(struct http_options){.session = true, .sensitive = true,
+                           .username = view->username, .password = value});
+        clear_web_edit(view);
+    } else if (view->mode == DOWNLOAD_EDIT) {
+        size_t length = strlen(value);
+        if (*value != '/' || length >= sizeof(view->download_path)) {
+            snprintf(view->web_prompt, sizeof(view->web_prompt), "Enter an absolute path:");
+            return;
+        }
+        memcpy(view->download_path, value, length + 1);
+        if (nav->store->profile->config.confirm_download || nav->store->profile->private_mode) {
+            snprintf(view->web_prompt, sizeof(view->web_prompt), "%s %s",
+                     nav->store->profile->private_mode ? "File remains on disk:" : "Download to:",
+                     view->download_path);
+            view->mode = DOWNLOAD_CONFIRM;
+        } else {
+            start_download(view, nav);
+        }
+    }
+}
+
 static bool edit_key(struct view *view, struct browser_tab *tab, int key, bool special)
 {
     struct text_input *input = &view->editor;
-    size_t limit = view->mode == FIND_EDIT ? FIND_QUERY_LIMIT : INPUT_LIMIT;
-    if (!special && key == 27) {
-        view->mode = BROWSING;
+    struct form_control *control = view->mode == FIELD_EDIT ? control_at(&tab->nav, view->control) : NULL;
+    size_t limit = view->mode == FIND_EDIT ? FIND_QUERY_LIMIT :
+                   view->mode == AUTH_USER ? sizeof(view->username) - 1 : INPUT_LIMIT;
+    if (!special && key == 15 && control && control->type == CONTROL_AREA) {
+        input_newline(input, limit);
+    } else if (!special && key == 27) {
+        clear_web_edit(view);
         view->local.mode = LOCAL_IDLE;
     } else if ((!special && (key == '\n' || key == '\r')) || (special && key == KEY_ENTER)) {
         if (view->local.mode == LOCAL_EDITING) {
             local_submit(&view->local, &tab->nav, input->text, &view->bindings);
+        } else if (view->mode >= FIELD_EDIT) {
+            submit_web_edit(view, &tab->nav);
         } else {
             accept_editor(view, tab);
         }
@@ -629,7 +918,8 @@ static bool edit_key(struct view *view, struct browser_tab *tab, int key, bool s
     } else if ((special && key == KEY_END) || (!special && key == 5)) {
         input->cursor = input->length;
     } else if (!special && key == 21) {
-        input_set(input, "");
+        secure_clear(input->text, sizeof(input->text));
+        input->length = input->cursor = input->units = 0;
     } else if (!special && key == 23) {
         input_delete_word(input);
     } else if (special && (key == KEY_LEFT || key == KEY_RIGHT)) {
@@ -646,11 +936,31 @@ static bool edit_key(struct view *view, struct browser_tab *tab, int key, bool s
 
 static bool text_editing(const struct view *view)
 {
-    return view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT || view->local.mode == LOCAL_EDITING;
+    return view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT || view->local.mode == LOCAL_EDITING ||
+           view->mode == FIELD_EDIT || view->mode == DOWNLOAD_EDIT ||
+           view->mode == AUTH_USER || view->mode == AUTH_PASSWORD;
 }
 
 static void open_selection(struct view *view, struct navigation *nav, size_t number)
 {
+    if (control_at(nav, number)) {
+        form_activate(view, nav, number);
+        return;
+    }
+    if (nav->page && nav->page->source == INTERNAL_DOWNLOADS && number &&
+        number <= nav->page->document.link_count) {
+        const struct render_link *link = &nav->page->document.links[number - 1];
+        struct downloads *downloads = &nav->store->downloads;
+        if (link->action == LOCAL_DOWNLOAD_RETRY && link->value < downloads->count) {
+            const struct download_task *task = &downloads->tasks[link->value];
+            if (!task->retryable) {
+                navigation_message(nav, "Open the original link to start a new download", false);
+                return;
+            }
+            download_editor(view, nav, task->url, "", task->path);
+            return;
+        }
+    }
     if (!local_select(&view->local, nav, number, &view->editor)) {
         navigation_open_link(nav, number);
     }
@@ -662,18 +972,60 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
     struct navigation *nav = &tab->nav;
     if (key == PASTE_START || key == PASTE_END) {
         view->pasting = key == PASTE_START;
-        view->paste = (struct paste_input){0};
+        const struct form_control *control = view->mode == FIELD_EDIT ?
+                                             control_at(nav, view->control) : NULL;
+        secure_clear(&view->paste, sizeof(view->paste));
+        view->paste.multiline = control && control->type == CONTROL_AREA;
         return key == PASTE_END && text_editing(view);
     }
     if (view->pasting) {
         if (!special && text_editing(view)) {
-            size_t limit = view->mode == FIND_EDIT ? FIND_QUERY_LIMIT : INPUT_LIMIT;
+            size_t limit = view->mode == FIND_EDIT ? FIND_QUERY_LIMIT :
+                           view->mode == AUTH_USER ? sizeof(view->username) - 1 : INPUT_LIMIT;
             input_paste_byte(&view->editor, &view->paste, (unsigned char)key, limit);
         }
         return false;
     }
     if (text_editing(view)) {
         return edit_key(view, tab, key, special);
+    }
+    if (view->mode == FORM_CONFIRM || view->mode == DOWNLOAD_CONFIRM || view->mode == REFRESH_CONFIRM) {
+        if (key == 'y' || key == 'Y') {
+            if (view->mode == DOWNLOAD_CONFIRM) {
+                start_download(view, nav);
+            } else if (view->mode == REFRESH_CONFIRM) {
+                navigation_travel(nav, false);
+                clear_web_edit(view);
+            } else {
+                struct form_submission *form = &view->submission;
+                navigation_request(nav, form->url, &(struct http_options){.session = true, .sensitive = true,
+                    .post = form->body, .post_length = form->body ? strlen(form->body) : 0});
+                if (nav->pending.request) forms_clear_passwords(nav->page->document.forms);
+                clear_web_edit(view);
+            }
+        } else if (key == 'n' || key == 'N' || key == 27) {
+            clear_web_edit(view);
+        }
+        return true;
+    }
+    if (view->mode == CHOICE_EDIT) {
+        struct form_control *control = control_at(nav, view->control);
+        if (key == 27 || !control) {
+            clear_web_edit(view);
+        } else if (key == KEY_UP && view->option) {
+            --view->option;
+        } else if (key == KEY_DOWN && view->option + 1 < control->option_count) {
+            ++view->option;
+        } else if (key == ' ' && control->multiple && !control->options[view->option].disabled) {
+            view->choices[view->option] = !view->choices[view->option];
+        } else if (key == KEY_ENTER || key == '\n' || key == '\r') {
+            if (!control->multiple && control->options[view->option].disabled) return true;
+            for (size_t i = 0; i < control->option_count; ++i) {
+                control->options[i].selected = control->multiple ? view->choices[i] : i == view->option;
+            }
+            clear_web_edit(view);
+        }
+        return true;
     }
     if (view->local.mode == LOCAL_CONFIRMING) {
         if (key == 'y' || key == 'Y') {
@@ -704,6 +1056,12 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
         return true;
     }
 
+    struct form_control *focused = control_at(nav, selected_link(nav));
+    if (!special && key == ' ' && focused && !nav->pending.request &&
+        (focused->type == CONTROL_RADIO || focused->type == CONTROL_CHECK)) {
+        form_activate(view, nav, selected_link(nav));
+        return true;
+    }
     key = bindings_dispatch(&view->bindings, key);
     enter = key == '\n' || key == '\r' || key == KEY_ENTER;
     if (key == 't' || key == 20) {
@@ -722,6 +1080,25 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
         } else {
             return scroll_key(view, nav, key);
         }
+    } else if (key == 'M') {
+        navigation_local(nav, internal_address(INTERNAL_DOWNLOADS));
+    } else if (key == 'i') {
+        navigation_info(nav);
+    } else if (key == 'U') {
+        auth_editor(view, nav);
+    } else if (key == 'W') {
+        if (nav->offer && !nav->offer_meta.basic && strstr(nav->message, "W to download")) {
+            download_editor(view, nav, nav->offer, nav->offer_meta.disposition, NULL);
+        } else if (selected_link(nav) && !navigation_entry(nav)->no_replay) {
+            const struct render_link *link = &nav->page->document.links[selected_link(nav) - 1];
+            if (!link->action) download_editor(view, nav, link->url, "", NULL);
+        } else {
+            navigation_message(nav, "Select a regular web link to download", false);
+        }
+    } else if (key == 27 && nav->store->downloads.request) {
+        download_cancel(&nav->store->downloads);
+        if (nav->page && nav->page->source == INTERNAL_DOWNLOADS) navigation_refresh_local(nav);
+        navigation_message(nav, "Download cancelled", false);
     } else if (key == 'H' || key == ALT_HOME) {
         navigation_home(nav);
     } else if (key == 'I') {
@@ -776,14 +1153,21 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
     } else if (key == '[' || key == ']' || key == ALT_BACK || key == ALT_FORWARD) {
         navigation_travel(nav, key == ']' || key == ALT_FORWARD);
     } else if (key == 'r' || key == 'R') {
-        navigation_reload(nav);
+        const struct history_entry *entry = navigation_entry(nav);
+        if (entry && entry->no_replay && nav->current) {
+            view->mode = REFRESH_CONFIRM;
+            snprintf(view->web_prompt, sizeof(view->web_prompt),
+                     "Reload requires a new submission. Return to the previous page?");
+        } else {
+            navigation_reload(nav);
+        }
     } else {
         return scroll_key(view, nav, key);
     }
     return true;
 }
 
-static bool wait_for_event(struct navigation *nav, const sigset_t *wait_mask)
+static bool wait_for_event(struct http_request *request, const sigset_t *wait_mask)
 {
     fd_set input, output, errors;
     FD_ZERO(&input);
@@ -791,16 +1175,13 @@ static bool wait_for_event(struct navigation *nav, const sigset_t *wait_mask)
     FD_ZERO(&errors);
     int nfds = STDIN_FILENO + 1;
     struct timespec timeout;
-    if (nav &&
-        !http_wait_spec(nav->pending.request, &input, &output, &errors, &nfds, &timeout)) {
-        navigation_cancel(nav);
-        navigation_message(nav, "unable to wait for HTTP request", true);
-        return true;
+    if (request && !http_wait_spec(request, &input, &output, &errors, &nfds, &timeout)) {
+        return false;
     }
     FD_SET(STDIN_FILENO, &input);
 
     /* pselect atomically unblocks signals while waiting, including a pending resize. */
-    return pselect(nfds, &input, &output, &errors, nav ? &timeout : NULL,
+    return pselect(nfds, &input, &output, &errors, request ? &timeout : NULL,
                    wait_mask) >= 0 || errno == EINTR;
 }
 
@@ -821,13 +1202,14 @@ static bool event_loop(struct browser_tabs *tabs, const sigset_t *wait_mask, boo
     uint64_t last_tab = 0;
 
     while (!stop_signal && tabs->count) {
+        navigation_sync_cookies(&tabs->store);
         tabs_load_current(tabs);
         struct browser_tab *tab = tabs_current(tabs);
         struct navigation *nav = &tab->nav;
         navigation_restore(nav);
         if (nav->tab_id != last_tab) {
             last_tab = nav->tab_id;
-            view.mode = BROWSING;
+            clear_web_edit(&view);
             view.local.mode = LOCAL_IDLE;
             view.preview_start = 0;
             view.preview_next = 0;
@@ -837,6 +1219,7 @@ static bool event_loop(struct browser_tabs *tabs, const sigset_t *wait_mask, boo
             resized = false;
             resize_signal = 0;
             if (!resize_view(&view, tabs)) {
+                clear_web_edit(&view);
                 return false;
             }
             redraw = true;
@@ -888,7 +1271,7 @@ static bool event_loop(struct browser_tabs *tabs, const sigset_t *wait_mask, boo
                 redraw = true;
                 continue;
             }
-            if (!view.pasting && !text_editing(&view) && view.local.mode == LOCAL_IDLE &&
+            if (!view.pasting && (view.mode == BROWSING || view.mode == NUMBER_EDIT) && view.local.mode == LOCAL_IDLE &&
                 (key <= 127 || kind == KEY_CODE_YES)) {
                 int mapped = bindings_dispatch(&view.bindings, (int)key);
                 if (mapped == 'q' || mapped == 'Q') {
@@ -924,11 +1307,30 @@ static bool event_loop(struct browser_tabs *tabs, const sigset_t *wait_mask, boo
                 continue;
             }
         }
-        if (!wait_for_event(loading, wait_mask)) {
+        struct downloads *downloads = &tabs->store.downloads;
+        if (download_update(downloads)) {
+            if (nav->page && nav->page->source == INTERNAL_DOWNLOADS &&
+                (view.mode == BROWSING || !downloads->request)) {
+                size_t selection = selected_link(nav);
+                navigation_refresh_local(nav);
+                if (nav->page && selection <= nav->page->document.link_count)
+                    navigation_position(nav)->link = selection;
+                redraw = true;
+            }
+            if (!downloads->request) {
+                navigation_message(nav, downloads->tasks[0].status == DOWNLOAD_COMPLETE ?
+                                   "Download completed | M Downloads" : downloads->tasks[0].error,
+                                   downloads->tasks[0].status != DOWNLOAD_COMPLETE);
+                redraw = true;
+                continue;
+            }
+        }
+        if (!wait_for_event(loading ? loading->pending.request : downloads->request, wait_mask)) {
+            clear_web_edit(&view);
             return false;
         }
-        redraw = loading && !loading->pending.request;
     }
+    clear_web_edit(&view);
     return tabs->count != 0;
 }
 
@@ -998,7 +1400,7 @@ bool tui_run(const char *url, struct browser_profile *profile)
             }
         }
 
-        if (configured && raw() != ERR && noecho() != ERR && keypad(stdscr, true) != ERR) {
+        if (configured && raw() != ERR && nonl() != ERR && noecho() != ERR && keypad(stdscr, true) != ERR) {
             wtimeout(stdscr, 0);
             set_escdelay(60);
             define_shortcuts();

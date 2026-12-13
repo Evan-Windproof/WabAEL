@@ -11,6 +11,9 @@ struct browser_page {
     long status;
     enum internal_page source;
     bool https;
+    bool no_cache;
+    uint64_t cookie_epoch;
+    struct http_metadata meta;
 };
 
 bool page_render(FILE *output, struct rendered_page *page, const struct http_response *response,

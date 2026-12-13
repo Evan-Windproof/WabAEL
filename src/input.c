@@ -29,7 +29,16 @@ static size_t next_byte(const struct text_input *input, size_t offset)
     return offset;
 }
 
-void input_set(struct text_input *input, const char *text)
+static size_t utf16_units(const unsigned char *text, size_t length)
+{
+    size_t units = 0;
+    for (size_t i = 0; i < length; ++i) {
+        if ((text[i] & 0xc0) != 0x80) units += text[i] >= 0xf0 ? 2 : 1;
+    }
+    return units;
+}
+
+void input_set_lines(struct text_input *input, const char *text, bool multiline)
 {
     *input = (struct text_input){0};
     const unsigned char *source = (const unsigned char *)text;
@@ -40,12 +49,18 @@ void input_set(struct text_input *input, const char *text)
         if (input->length + size > INPUT_LIMIT) {
             break;
         }
-        if (size && !(size == 1 && *character < 0x20)) {
+        if (size && (!(size == 1 && *character < 0x20) || (multiline && (*character == '\n' || *character == '\t')))) {
             memcpy(input->text + input->length, character, size);
             input->length += size;
         }
     }
+    input->units = utf16_units((const unsigned char *)input->text, input->length);
     input->cursor = input->length;
+}
+
+void input_set(struct text_input *input, const char *text)
+{
+    input_set_lines(input, text, false);
 }
 
 static bool insert_bytes(struct text_input *input, const void *bytes, size_t length, size_t limit)
@@ -53,12 +68,21 @@ static bool insert_bytes(struct text_input *input, const void *bytes, size_t len
     if (limit > INPUT_LIMIT || input->length > limit || length > limit - input->length) {
         return false;
     }
+    size_t units = utf16_units(bytes, length);
+    if (input->limit_units && (input->units >= input->max_units ||
+        units > input->max_units - input->units)) return false;
+    input->units += units;
     memmove(input->text + input->cursor + length, input->text + input->cursor,
             input->length - input->cursor + 1);
     memcpy(input->text + input->cursor, bytes, length);
     input->cursor += length;
     input->length += length;
     return true;
+}
+
+bool input_newline(struct text_input *input, size_t limit)
+{
+    return insert_bytes(input, "\n", 1, limit);
 }
 
 static bool printable(wchar_t character)
@@ -81,6 +105,21 @@ bool input_insert(struct text_input *input, wchar_t character, size_t limit)
 void input_paste_byte(struct text_input *input, struct paste_input *paste,
                      unsigned char byte, size_t limit)
 {
+    if (paste->multiline && byte == '\t') {
+        paste->used = 0;
+        paste->carriage = false;
+        if (!paste->full) paste->full = !insert_bytes(input, "\t", 1, limit);
+        return;
+    }
+    if (paste->multiline && (byte == '\r' || byte == '\n')) {
+        paste->used = 0;
+        if (!paste->full && !(byte == '\n' && paste->carriage)) {
+            paste->full = !input_newline(input, limit);
+        }
+        paste->carriage = byte == '\r';
+        return;
+    }
+    paste->carriage = false;
     if (paste->full) {
         return;
     }
@@ -117,7 +156,9 @@ void input_move(struct text_input *input, bool right)
 
 static void remove_bytes(struct text_input *input, size_t start, size_t end)
 {
+    input->units -= utf16_units((const unsigned char *)input->text + start, end - start);
     memmove(input->text + start, input->text + end, input->length - end + 1);
+    secure_clear(input->text + input->length - (end - start) + 1, end - start);
     input->length -= end - start;
     input->cursor = start;
 }

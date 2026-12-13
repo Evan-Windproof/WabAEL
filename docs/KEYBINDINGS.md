@@ -36,6 +36,7 @@ alternatives work on terminals with limited modified key encodings.
 | `home`, `home_local` | H / Alt+Home; I |
 | `bookmark_add`, `bookmarks`, `history` | Ctrl+D; B; Y / Ctrl+H |
 | `settings`, `data`, `about` | S; D; A |
+| `download`, `downloads`, `page_info`, `authenticate` | W / M / i / U |
 | `quit` | q / Q |
 
 Alt+1–9 selects a numbered tab. Type a link number then Enter to open

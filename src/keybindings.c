@@ -20,7 +20,8 @@ static const struct {
     {"bookmark_add", {4}}, {"bookmarks", {'B'}}, {"settings", {'S'}}, {"history", {'Y', 8}},
     {"quit", {'q', 'Q'}}, {"home", {'H', ALT_HOME}}, {"next_tab", {'}', TAB_NEXT}},
     {"previous_tab", {'{', TAB_PREVIOUS}}, {"open_new_tab", {'T', LINK_NEW_TAB}},
-    {"data", {'D'}}, {"about", {'A'}}, {"home_local", {'I'}}
+    {"data", {'D'}}, {"about", {'A'}}, {"home_local", {'I'}}, {"download", {'W'}},
+    {"downloads", {'M'}}, {"page_info", {'i'}}, {"authenticate", {'U'}}
 };
 
 static size_t find_action(const char *name)

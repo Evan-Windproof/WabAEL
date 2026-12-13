@@ -2,6 +2,7 @@
 #include "home.h"
 #include "page.h"
 #include "utils.h"
+#include "cookies.h"
 
 #include <curl/curl.h>
 #include <curses.h>
@@ -16,19 +17,19 @@
 
 static const char *const addresses[] = {
     "", HOME_URL, "wabael://settings", "wabael://bookmarks", "wabael://history", "wabael://about",
-    "wabael://data"
+    "wabael://data", "wabael://downloads", "wabael://pageinfo"
 };
 static const char *const titles[] = {
     "", "Home", "WabAEL Settings", "Bookmarks", "Browsing history", "About WabAEL",
-    "Browsing data", "Unknown internal page"
+    "Browsing data", "WabAEL Downloads", "Page information", "Unknown internal page"
 };
 
 enum internal_page internal_route(const char *url)
 {
-    if (strncmp(url, "wabael://", 9)) {
+    if (!url || strncmp(url, "wabael://", 9)) {
         return INTERNAL_NONE;
     }
-    for (int i = INTERNAL_HOME; i <= INTERNAL_DATA; ++i) {
+    for (int i = INTERNAL_HOME; i <= INTERNAL_PAGEINFO; ++i) {
         if (!strcmp(url, addresses[i])) {
             return (enum internal_page)i;
         }
@@ -38,7 +39,7 @@ enum internal_page internal_route(const char *url)
 
 const char *internal_address(enum internal_page page)
 {
-    return page <= INTERNAL_DATA ? addresses[page] : "wabael://unknown";
+    return page <= INTERNAL_PAGEINFO ? addresses[page] : "wabael://unknown";
 }
 
 struct local_builder {
@@ -193,12 +194,65 @@ static void data_page(struct local_builder *builder, const struct browser_profil
         }
     }
     line(builder, "\nMemory cache: %zu documents, %zu bytes\n\n", count, bytes);
+    line(builder, "Cookies: %s (%zu in memory)\n\n",
+         cookies_available() ? "session" : "disabled", cookies_count());
     action(builder, "Clear persistent history", LOCAL_CLEAR, VISITS, NULL);
     action(builder, "Clear saved session", LOCAL_CLEAR, SESSION, NULL);
     action(builder, "Clear memory cache", LOCAL_CACHE, 0, NULL);
     action(builder, "Delete all bookmarks", LOCAL_CLEAR, BOOKMARKS, NULL);
     action(builder, "Restore default configuration", LOCAL_RESET_CONFIG, 0, NULL);
     action(builder, "Restore default keybindings", LOCAL_RESET_KEYS, 0, NULL);
+    action(builder, "Clear session cookies", LOCAL_COOKIES, 0, NULL);
+}
+
+static void show_downloads(struct local_builder *builder, const struct downloads *downloads)
+{
+    if (!downloads || !downloads->count) {
+        line(builder, "No downloads in this session.\n");
+        return;
+    }
+    if (downloads->request) action(builder, "Cancel download", LOCAL_DOWNLOAD_CANCEL, 0, NULL);
+    action(builder, "Clear finished task records", LOCAL_DOWNLOAD_CLEAR, 0, NULL);
+    static const char *const states[] = {"Downloading", "Completed", "Failed", "Cancelled"};
+    for (size_t i = 0; i < downloads->count; ++i) {
+        const struct download_task *task = &downloads->tasks[i];
+        line(builder, "\n%s | %" PRIu64 " bytes", states[task->status], task->bytes);
+        if (task->expected) {
+            line(builder, " / %" PRIu64 " (%" PRIu64 "%%)", task->expected,
+                 task->bytes > task->expected ? UINT64_C(100) : task->bytes * 100 / task->expected);
+        }
+        if (task->seconds > 0.01) {
+            double rate = task->bytes / task->seconds;
+            line(builder, " | %.1f MiB/s", rate / (1024.0 * 1024.0));
+            if (task->status == DOWNLOAD_ACTIVE && rate > 0 && task->expected > task->bytes)
+                line(builder, " | %.0f s remaining", (task->expected - task->bytes) / rate);
+        }
+        line(builder, "\n%s\n", task->path);
+        if (*task->error) line(builder, "%s\n", task->error);
+        if (task->retryable && (task->status == DOWNLOAD_FAILED || task->status == DOWNLOAD_CANCELLED))
+            action(builder, "Retry download", LOCAL_DOWNLOAD_RETRY, i, NULL);
+    }
+}
+
+static void show_information(struct local_builder *builder, const struct page_information *info)
+{
+    if (!info || !info->valid) {
+        line(builder, "Press i on a loaded web page to view its response information.\n");
+        return;
+    }
+    const struct http_metadata *meta = &info->metadata;
+    line(builder, "%s\n", info->title);
+    line(builder, "Request URL: %.3800s\n", info->requested);
+    line(builder, "Final URL: %.3800s\n", info->final);
+    line(builder, "HTTP status: %ld\n", meta->status);
+    line(builder, "Content-Type: %s\nBody: %" PRIu64 " bytes\nRedirects: %u\n"
+         "TLS: %s\nRequest time: %.3f s\nLinks: %zu\nForms: %zu\n",
+         *meta->mime ? meta->mime : "(unspecified)", meta->bytes, meta->redirects,
+         meta->https ? "Server certificate verified" : "HTTP connection", meta->seconds,
+         info->links, info->forms);
+    size_t length = strlen(meta->declared_length);
+    if (length && strspn(meta->declared_length, "0123456789") == length)
+        line(builder, "Content-Length: %s\n", meta->declared_length);
 }
 
 struct browser_page *internal_build(const char *url, const struct browser_profile *profile,
@@ -239,11 +293,13 @@ struct browser_page *internal_build(const char *url, const struct browser_profil
     case INTERNAL_BOOKMARKS: listing(&builder, profile, view, BOOKMARKS); break;
     case INTERNAL_HISTORY: listing(&builder, profile, view, VISITS); break;
     case INTERNAL_DATA: data_page(&builder, profile, count, bytes); break;
+    case INTERNAL_DOWNLOADS: show_downloads(&builder, view->downloads); break;
+    case INTERNAL_PAGEINFO: show_information(&builder, view->information); break;
     case INTERNAL_ABOUT:
         line(&builder, "WabAEL %s\nThe Web, in its purest form.\n\n"
              "A lightweight terminal browser. Wab comes from Web, and AEL comes from "
              "the first three letters of Aelthoren.\n"
-             "GPL-3.0 | Phase 5 development | Mode: %s\n"
+             "GPL-3.0 | Phase 6 development | Mode: %s\n"
              "Linked libcurl: %s | Linked libxml2: %s | ncursesw headers: %s\n",
              WABAEL_VERSION, profile->private_mode ? "Private" : "Normal",
              curl_version_info(CURLVERSION_NOW)->version, xmlParserVersion, NCURSES_VERSION);

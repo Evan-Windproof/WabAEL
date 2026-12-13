@@ -264,7 +264,7 @@ class BrowserTests(unittest.TestCase):
         for flag in ("--help", "-h"):
             self.assertIn(b"Usage:", self.success(flag))
         for flag in ("--version", "-v"):
-            self.assertEqual(self.success(flag), b"WabAEL 0.5.0-dev\n")
+            self.assertEqual(self.success(flag), b"WabAEL 0.6.0-dev\n")
         self.assertIn(b"Usage:", self.run_browser().stderr)
         self.failure("--bad", b"Usage:")
 
@@ -302,7 +302,7 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn("redirect body", output)
         self.assertEqual(self.server.requests["/asset"], 0)
         headers = self.server.headers_seen["/pages/deep/index.html"]
-        self.assertEqual(headers["User-Agent"], "WabAEL/0.5.0-dev")
+        self.assertEqual(headers["User-Agent"], "WabAEL/0.6.0-dev")
         self.assertIn("gzip", headers["Accept-Encoding"])
         self.assertIsNone(headers["Cookie"])
 

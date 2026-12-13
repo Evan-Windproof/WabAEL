@@ -2,6 +2,7 @@
 #define WABAEL_RENDER_H
 
 #include "html.h"
+#include "forms.h"
 #include <stdint.h>
 #include <stdio.h>
 
@@ -48,6 +49,7 @@ struct rendered_page {
     size_t anchor_capacity;
     size_t anchor_bytes;
     char title[256];
+    struct forms *forms;
 };
 
 /* Send text to a stream, or append it with semantic spans to an initialized page. */

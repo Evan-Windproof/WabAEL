@@ -25,6 +25,7 @@ struct browser_profile {
     const char *search_override;
     char config_file[STORAGE_PATH], keys_file[STORAGE_PATH];
     char records_file[3][STORAGE_PATH];
+    bool no_cookies;
     bool private_mode, no_config, session_cleared;
     unsigned theme_revision;
 };

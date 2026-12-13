@@ -17,6 +17,24 @@ Editing an address sends no remote suggestions. A failed URL navigation
 does not trigger a search. History and session URLs may include query
 parameters or search terms even though there is no separate query log.
 
+Cookie state lives in memory and is shared by tabs in one process.
+Private launches have their own cookie container. The cookie engine
+requires libcurl with public-suffix support. It uses libcurl domain,
+path, Secure, and expiry handling, including libcurl's local-loopback
+Secure-cookie exception. It provides no browser-style SameSite policy,
+third-party isolation, or cookie partitioning. Cross-origin redirects
+stop using the cookie jar for the rest of the chain. Disable cookie
+reception and sending with `--no-cookies`, or clear cookies in
+`wabael://data` to end the browser's current login session.
+
+Form edit buffers and Basic credentials remain in process memory.
+WabAEL clears sensitive buffers it owns when possible. TLS verification
+is required, and Basic credentials are sent only to the confirmed HTTPS
+resource. A remote response can still contain data the website chooses
+to reflect. Explicit downloads are a disk-write exception in private
+mode. The files remain after exit and there is no persistent download
+task history.
+
 Local files store plaintext. WabAEL creates directories with mode 0700
 and files with mode 0600, rejects symlinks and unsafe file types, and
 opens a directory-level lock before a write transaction. Existing files

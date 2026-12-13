@@ -5,6 +5,7 @@
 #include "url.h"
 #include "utils.h"
 
+#include "cookies.h"
 #include <curl/curl.h>
 #include <libxml/parser.h>
 #include <stdlib.h>
@@ -13,12 +14,13 @@
 
 static void usage(FILE *output)
 {
-    fputs("Usage: wabael [--config FILE | --no-config] [--private] [--search-url TEMPLATE] [--dump | -d] [URL | --search QUERY]\n"
+    fputs("Usage: wabael [--config FILE | --no-config] [--private] [--no-cookies] [--search-url TEMPLATE] [--dump | -d] [URL | --search QUERY]\n"
           "       wabael --help | -h\n"
           "       wabael --version | -v\n"
           "\nWithout a URL, open the home page in an interactive terminal.\n"
           "Use Ctrl+L to enter an address or query. URLs without a scheme use HTTPS.\n"
           "--private disables browsing-data writes, configuration writes, and session restore.\n"
+          "--no-cookies disables cookies for this run.\n"
           "--config chooses an INI file; --no-config skips configuration and keybindings.\n"
           "--search-url sets an HTTP(S) search template with {query} in a query value.\n"
           "--dump prints plain text, as when input or output is redirected.\n",
@@ -58,6 +60,7 @@ int main(int argc, char **argv)
         return EXIT_SUCCESS;
     }
 
+    bool no_cookies = false;
     bool dump = false, no_config = false, private_mode = false;
     const char *config_path = NULL;
     const char *argument = NULL;
@@ -69,6 +72,8 @@ int main(int argc, char **argv)
             dump = true;
         } else if (!private_mode && strcmp(option, "--private") == 0) {
             private_mode = true;
+        } else if (!no_cookies && !strcmp(option, "--no-cookies")) {
+            no_cookies = true;
         } else if (!no_config && !config_path && strcmp(option, "--no-config") == 0) {
             no_config = true;
         } else if (!config_path && !no_config && strcmp(option, "--config") == 0 && index + 1 < argc) {
@@ -120,6 +125,10 @@ int main(int argc, char **argv)
         }
     }
 
+    if (!error && no_cookies) {
+        profile.no_cookies = true;
+        cookies_configure(false);
+    }
     bool success = false;
     if (error) {
         diagnostic(error);
@@ -145,6 +154,7 @@ int main(int argc, char **argv)
 
     free(url);
     xmlCleanupParser();
+    cookies_shutdown();
     curl_global_cleanup();
     return success ? EXIT_SUCCESS : EXIT_FAILURE;
 }

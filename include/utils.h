@@ -6,8 +6,10 @@
 #include <stdio.h>
 #include <stdint.h>
 
-#define WABAEL_VERSION "0.5.0-dev"
+#define WABAEL_VERSION "0.6.0-dev"
 
+void secure_clear(void *data, size_t length);
+void secure_free(char *text);
 char *copy_string(const char *value);
 bool text_space(unsigned char byte);
 bool ascii_equal(const char *left, const char *right, size_t length);

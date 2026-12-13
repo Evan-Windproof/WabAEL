@@ -78,12 +78,12 @@ ncurses, raw HTTP bodies, parsed DOMs and allocator overhead.
 ## Address editing, providers, and local home
 
 The terminal keeps one editor in an explicit browsing, address, find, or
-number mode. Loading is owned by the corresponding tab. Modal editor
+number mode, plus form, download, and authentication modes. Loading is owned by the corresponding tab. Modal editor
 keys never invoke browse actions. The editor uses UTF-8 byte offsets
 and terminal display columns for scrolling. In bracketed paste mode,
 ncurses supplies bytes and recognizes the closing marker. The editor
 holds an incomplete UTF-8 character across nonblocking reads, normalizes
-line breaks to spaces, and discards malformed sequences and controls.
+line breaks to spaces in single-line fields and to LF in textareas, and discards malformed sequences and controls.
 When a complete character would exceed the field limit, the editor
 keeps the accepted prefix and consumes the remainder without inserting
 it. The PTY tests retry short writes so the terminal receives the closing
@@ -114,8 +114,8 @@ The browser keeps TLS chain and hostname validation, protocol and redirect
 restrictions, and the 8 MiB decoded response cap. The HTML parser rejects
 external entities and the renderer bounds DOM traversal and metadata.
 Page text and URLs pass through the shared terminal control filter before
-drawing. The browser never fetches embedded resources or persists
-session browsing data.
+drawing. The browser never fetches embedded resources. Session save and history
+persistence follow the validated profile.
 
 
 ## Profile, configuration, and trusted pages
@@ -161,3 +161,32 @@ for deferred tabs start when selected and the shared transfer slot is
 free. Persisted documents never include page text, cookies, search
 editor contents, or caches. Only an explicit normal quit saves a
 session when enabled.
+
+
+## Form, session cookie, and transfer ownership
+
+The rendered page owns a bounded form model. Text spans carry a typed
+control identifier for focus and styling. Edited values stay in the form
+model and password text stays out of searchable spans. Each tab may keep
+its current inactive form document under an 8 MiB shared allowance
+outside the history cache. The DOM and its node references are released
+after rendering. Limits include 128 forms, 512 controls per document,
+128 options per select, 16 KiB per field and 128 KiB of encoded data.
+A confirmed submission gives the HTTP request its own copy of the body.
+Credentials and edited buffers are cleared on release. History stores no
+body and cannot replay form or Basic Authentication transactions.
+
+A process-local libcurl share handle owns the cookie engine, with a
+512-cookie and 256 KiB serialized budget checked at each completed hop.
+Cookies require a public-suffix-aware libcurl build. Changing or clearing
+the jar invalidates inactive cached responses. Navigation resolves
+redirects one hop at a time and turns cookies off for the remainder of
+a cross-origin redirect chain.
+
+The shared navigation store also owns the download manager. Navigation
+and download transfers contend for the same single slot, while explicit
+local actions remain available. A download uses the HTTP write callback
+to stream to a descriptor. It publishes the file with an atomic
+no-replacement link after a successful transfer, sync and close. The
+in-memory list retains up to 24 task records. Internal response information
+uses an allowlist of response metadata and is generated without network I/O.

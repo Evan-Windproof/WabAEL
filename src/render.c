@@ -532,6 +532,54 @@ static bool card_link(const xmlNode *node)
            (anchor_card(adjacent_content(node, false)) || anchor_card(adjacent_content(node, true)));
 }
 
+static void render_control(struct renderer *render, const xmlNode *node)
+{
+    if (!render->page || !render->page->forms) return;
+    struct forms *forms = render->page->forms;
+    for (size_t i = 0; i < forms->control_count; ++i) {
+        struct form_control *control = &forms->controls[i];
+        if (control->node != node || control->type == CONTROL_HIDDEN) continue;
+        static const char *const names[] = {"Text", "Password", "Number", "", "Checkbox",
+            "Radio", "Select", "Textarea", "Submit", "Reset", "Button", "Unsupported"};
+        const char *name = control->label && *control->label ? control->label :
+            control->name && *control->name && control->type < CONTROL_SUBMIT ? control->name :
+            control->type >= CONTROL_SUBMIT && control->type <= CONTROL_BUTTON &&
+            control->initial && *control->initial ? control->initial : names[control->type];
+        uint32_t previous = render->active_link;
+        unsigned style = render->style;
+        if (!control->disabled) {
+            char target[40];
+            snprintf(target, sizeof(target), "form-control-%zu", i);
+            char *key = copy_string(target);
+            if (!key || !add_link(render->page, key)) {
+                free(key);
+                render->failed = true;
+                return;
+            }
+            struct render_link *link = &render->page->links[render->page->link_count - 1];
+            link->action = FORM_CONTROL_ACTION;
+            link->value = i;
+            render->active_link = (uint32_t)render->page->link_count;
+            render->style |= RENDER_LINK;
+        }
+        separate(render, 1);
+        literal(render, control->type == CONTROL_RADIO ? "( ) " :
+                        control->type == CONTROL_CHECK ? "[ ] " : "[ ");
+        write_text(render, BAD_CAST name, false);
+        if (control->type != CONTROL_CHECK && control->type != CONTROL_RADIO)
+            literal(render, " ]");
+        if (control->disabled) literal(render, " (disabled)");
+        else if (control->readonly) literal(render, " (read-only)");
+        else if (control->type == CONTROL_UNSUPPORTED || control->override)
+            literal(render, " (unsupported)");
+        if (!control->disabled) link_marker(render, render->page->link_count);
+        render->active_link = previous;
+        render->style = style;
+        separate(render, 1);
+        return;
+    }
+}
+
 static void render_element(struct renderer *render, const xmlNode *node, unsigned depth, bool preserve)
 {
     static const char *const ignored[] = {
@@ -543,7 +591,11 @@ static void render_element(struct renderer *render, const xmlNode *node, unsigne
         "details", "summary", "dl", "dt", "dd", NULL
     };
 
-    if (has_tag(node, ignored)) {
+    if (forms_control_tag(node)) {
+        render_control(render, node);
+        return;
+    }
+    if (has_tag(node, ignored) || xmlHasProp(node, BAD_CAST "hidden")) {
         return;
     }
     if (render->page && (!remember_anchor(render->page, node, false) ||
@@ -592,7 +644,7 @@ static void render_element(struct renderer *render, const xmlNode *node, unsigne
         uint32_t previous_link = render->active_link;
         bool code = html_is(node, "pre") || html_is(node, "code");
         bool linked = anchor && remember_link(render, node);
-        size_t number = render->link_count;
+        size_t number = render->page ? render->page->link_count : render->link_count;
         if (heading) {
             render->style |= RENDER_HEADING;
         }
@@ -649,10 +701,11 @@ static void write_links(struct renderer *render)
     render->style = RENDER_HEADING;
     literal(render, "Links:");
     render->style = RENDER_LINK;
-    for (size_t index = 0; index < render->link_count && !render->failed; ++index) {
+    for (size_t index = 0; index < (render->page ? render->page->link_count : render->link_count) && !render->failed; ++index) {
         char *temporary = NULL;
         const char *url;
         if (render->page) {
+            if (render->page->links[index].action == FORM_CONTROL_ACTION) continue;
             url = render->page->links[index].url;
             render->active_link = (uint32_t)index + 1;
         } else {
@@ -688,6 +741,7 @@ bool render_html(FILE *output, struct rendered_page *page,
         .page = page,
         .base = document->base_url ? document->base_url : final_url
     };
+    if (page) page->forms = forms_parse(root, render.base, final_url);
     const xmlNode *title = document_title(root);
     if (title) {
         render.style = RENDER_HEADING;
@@ -706,6 +760,7 @@ bool render_html(FILE *output, struct rendered_page *page,
         separate(&render, 2);
     }
     walk(&render, root, 0, false);
+    if (page) forms_clear_nodes(page->forms);
     position_anchors(&render);
     write_links(&render);
     if (render.written && !render.breaks) {
@@ -759,6 +814,7 @@ void rendered_page_free(struct rendered_page *page)
     for (size_t index = 0; index < page->anchor_count; ++index) {
         xmlFree(page->anchors[index].name);
     }
+    forms_free(page->forms);
     free(page->links);
     free(page->anchors);
     free(page->text);

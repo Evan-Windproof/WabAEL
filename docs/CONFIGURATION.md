@@ -36,6 +36,7 @@ url = https://lite.duckduckgo.com/lite/?q={query}
 [privacy]
 save_history = false
 save_session = false
+cookies = session
 
 [history]
 max_entries = 1000
@@ -57,6 +58,11 @@ match = default
 connect_timeout = 10
 request_timeout = 30
 max_redirects = 10
+
+[downloads]
+directory = auto
+max_file_size_mib = 4096
+confirm_download = true
 ```
 
 The INI is UTF-8, capped at 256 KiB, with named sections, one assignment
@@ -73,6 +79,14 @@ homepage is unavailable. `max_tabs` accepts 1–16 and limits new tabs and
 restoration. Lowering it keeps tabs already open. Timeouts are in seconds.
 Connect timeout accepts 1–10, request timeout 1–30, and redirects 0–10.
 TLS and protocol validation are mandatory.
+
+`cookies` accepts `session` or `disabled`. `--no-cookies` takes precedence
+for the current process. `directory` accepts `auto` or an absolute path.
+`max_file_size_mib` accepts 1–4096. With `confirm_download = false`,
+accepting the editable path is the confirmation. Private downloads
+always show the additional reminder before writing a file. The request
+timeout also applies to download stalls. The total download timeout
+is one hour.
 
 Use one `{query}` placeholder in an HTTP(S) query parameter value for
 a search provider. `--search-url TEMPLATE` overrides the file for this

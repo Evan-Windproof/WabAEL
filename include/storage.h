@@ -19,4 +19,5 @@ bool storage_replace(const char *path, size_t limit, storage_update update, void
 bool storage_clear(const char *path, size_t limit);
 long long storage_size(const char *path);
 
+int storage_open_parent(const char *path, char leaf[STORAGE_PATH], bool create);
 #endif

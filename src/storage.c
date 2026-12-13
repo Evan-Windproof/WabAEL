@@ -54,7 +54,7 @@ static bool component(const char *name)
     return *name && strcmp(name, ".") && strcmp(name, "..");
 }
 
-static int parent_dir(const char *path, char leaf[STORAGE_PATH], bool create)
+int storage_open_parent(const char *path, char leaf[STORAGE_PATH], bool create)
 {
     if (*path != '/' || strlen(path) >= STORAGE_PATH) {
         errno = EINVAL;
@@ -149,7 +149,7 @@ enum storage_result storage_read(const char *path, size_t limit, char **data, si
     *data = NULL;
     *length = 0;
     char leaf[STORAGE_PATH];
-    int dir = parent_dir(path, leaf, false);
+    int dir = storage_open_parent(path, leaf, false);
     if (dir < 0) {
         return errno == ENOENT ? STORAGE_MISSING : STORAGE_ERROR;
     }
@@ -203,7 +203,7 @@ static bool edit(const char *path, size_t limit, storage_update update, void *co
 {
     char leaf[STORAGE_PATH];
     bool create = operation != REMOVE;
-    int dir = parent_dir(path, leaf, create);
+    int dir = storage_open_parent(path, leaf, create);
     if (dir < 0) {
         return !create && errno == ENOENT;
     }
@@ -287,7 +287,7 @@ bool storage_clear(const char *path, size_t limit)
 long long storage_size(const char *path)
 {
     char leaf[STORAGE_PATH];
-    int dir = parent_dir(path, leaf, false);
+    int dir = storage_open_parent(path, leaf, false);
     if (dir < 0) {
         return errno == ENOENT ? 0 : -1;
     }

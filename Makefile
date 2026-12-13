@@ -19,7 +19,7 @@ BINARY := $(BUILD_DIR)/wabael
 LAYOUT_TEST := $(BUILD_DIR)/test_layout
 CACHE_TEST := $(BUILD_DIR)/test_cache
 BROWSING_TEST := $(BUILD_DIR)/test_browsing
-TEST_OBJECTS := $(addprefix $(BUILD_DIR)/,cache.o page.o render.o html.o url.o utils.o)
+TEST_OBJECTS := $(addprefix $(BUILD_DIR)/,cache.o page.o render.o html.o url.o utils.o forms.o profile.o config.o search.o storage.o cookies.o home.o http.o)
 
 .PHONY: all clean debug test install uninstall
 
@@ -53,6 +53,7 @@ test: $(BINARY) $(LAYOUT_TEST) $(CACHE_TEST) $(BROWSING_TEST)
 	python3 tests/test_cli.py $(BINARY)
 	python3 -B tests/test_tui.py $(BINARY)
 	python3 -B tests/test_profile.py $(BINARY)
+	python3 -B tests/test_web.py $(BINARY)
 
 install: $(BINARY)
 	install -Dm755 $(BINARY) "$(DESTDIR)$(PREFIX)/bin/wabael"

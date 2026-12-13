@@ -3,6 +3,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+void secure_clear(void *data, size_t length)
+{
+    volatile unsigned char *bytes = data;
+    while (length--) {
+        *bytes++ = 0;
+    }
+}
+
+void secure_free(char *text)
+{
+    if (text) {
+        secure_clear(text, strlen(text));
+        free(text);
+    }
+}
+
 char *copy_string(const char *value)
 {
     size_t length = strlen(value) + 1;

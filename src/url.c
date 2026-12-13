@@ -178,3 +178,33 @@ bool url_same_document(const char *left, const char *right)
     curl_free(b);
     return equal;
 }
+
+bool url_https(const char *url)
+{
+    return strlen(url) >= 8 && ascii_equal(url, "https://", 8);
+}
+
+static bool origin_part(CURLU *a, CURLU *b, CURLUPart part, unsigned flags)
+{
+    char *left = NULL, *right = NULL;
+    bool same = curl_url_get(a, part, &left, flags) == CURLUE_OK &&
+                curl_url_get(b, part, &right, flags) == CURLUE_OK &&
+                strlen(left) == strlen(right) && ascii_equal(left, right, strlen(left));
+    curl_free(left);
+    curl_free(right);
+    return same;
+}
+
+bool url_same_origin(const char *left, const char *right)
+{
+    CURLU *a = curl_url();
+    CURLU *b = curl_url();
+    bool same = a && b && curl_url_set(a, CURLUPART_URL, left, 0) == CURLUE_OK &&
+                curl_url_set(b, CURLUPART_URL, right, 0) == CURLUE_OK &&
+                origin_part(a, b, CURLUPART_SCHEME, 0) &&
+                origin_part(a, b, CURLUPART_HOST, 0) &&
+                origin_part(a, b, CURLUPART_PORT, CURLU_DEFAULT_PORT);
+    curl_url_cleanup(a);
+    curl_url_cleanup(b);
+    return same;
+}

@@ -21,7 +21,11 @@ const struct config_option config_options[CFG_COUNT] = {
     OPTION("theme", "active_tab", "Active tab"), OPTION("theme", "error", "Error"),
     OPTION("theme", "warning", "Warning"), OPTION("theme", "match", "Find match"),
     OPTION("network", "connect_timeout", "Connect timeout"), OPTION("network", "request_timeout", "Request timeout"),
-    OPTION("network", "max_redirects", "Maximum redirects")
+    OPTION("network", "max_redirects", "Maximum redirects"),
+    OPTION("privacy", "cookies", "Cookies"),
+    OPTION("downloads", "directory", "Download directory"),
+    OPTION("downloads", "max_file_size_mib", "Download limit (MiB)"),
+    OPTION("downloads", "confirm_download", "Confirm download")
 };
 #undef OPTION
 
@@ -40,7 +44,9 @@ static const struct field fields[CFG_COUNT] = {
     FIELD(colors[6], COLOR, 0, 0), FIELD(colors[7], COLOR, 0, 0),
     FIELD(colors[8], COLOR, 0, 0), FIELD(colors[9], COLOR, 0, 0),
     FIELD(connect_timeout, NUMBER, 1, 10), FIELD(request_timeout, NUMBER, 1, 30),
-    FIELD(max_redirects, NUMBER, 0, 10)
+    FIELD(max_redirects, NUMBER, 0, 10), FIELD(cookies, TEXT, 0, 0),
+    FIELD(download_directory, TEXT, 0, 0), FIELD(max_file_size_mib, NUMBER, 1, 4096),
+    FIELD(confirm_download, BOOL, 0, 0)
 };
 #undef FIELD
 
@@ -49,7 +55,8 @@ void config_defaults(struct browser_config *config)
     *config = (struct browser_config){
         .homepage = HOME_URL, .provider = "DuckDuckGo Lite", .max_tabs = 16,
         .history_limit = 1000, .theme = "default", .connect_timeout = 10,
-        .request_timeout = 30, .max_redirects = 10,
+        .request_timeout = 30, .max_redirects = 10, .cookies = "session",
+        .download_directory = "auto", .max_file_size_mib = 4096, .confirm_download = true,
         .colors = {"default", "#EEEFF1", "#A0A0A0", "#82BAFF", "#00B028",
                    "#28563D", "default", "#FF5555", "#E5C07B", "default"}
     };
@@ -88,6 +95,8 @@ bool config_set(struct browser_config *config, enum config_key key, const char *
     if (key >= CFG_COUNT) {
         return false;
     }
+    if (key == CFG_COOKIES && strcmp(value, "session") && strcmp(value, "disabled")) return false;
+    if (key == CFG_DOWNLOAD_DIR && strcmp(value, "auto") && *value != '/') return false;
     const struct field *field = &fields[key];
     void *target = (char *)config + field->offset;
     if (field->type == BOOL) {

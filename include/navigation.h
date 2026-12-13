@@ -11,9 +11,11 @@
 
 struct navigation_store {
     struct page_cache cache;
+    struct downloads downloads;
+    uint64_t cookie_epoch;
     uint64_t last_document;
     uint64_t loading_tab;
-    size_t active_bytes;
+    size_t active_bytes, inactive_form_bytes;
     const struct search_provider *provider;
     struct browser_profile *profile;
 };
@@ -29,6 +31,7 @@ struct history_entry {
     char title[256];
     uint64_t document_id;
     long status;
+    bool no_replay;
     struct reading_position position;
 };
 
@@ -39,6 +42,7 @@ struct pending_navigation {
     char *url;
     enum navigation_action action;
     size_t index;
+    bool no_replay, authentication;
 };
 
 struct navigation {
@@ -49,6 +53,7 @@ struct navigation {
     uint64_t tab_id;
     struct navigation_store *store;
     struct browser_page *page;
+    struct browser_page *inactive_form;
     struct text_layout layout;
     unsigned width;
     struct pending_navigation pending;
@@ -58,6 +63,10 @@ struct navigation {
     bool active;
     bool needs_restore;
     struct local_view local;
+    char *offer;
+    struct http_metadata offer_meta;
+    unsigned auth_attempts;
+    struct page_information information;
 };
 
 const struct history_entry *navigation_entry(const struct navigation *nav);
@@ -71,6 +80,9 @@ void navigation_local(struct navigation *nav, const char *url);
 void navigation_refresh_local(struct navigation *nav);
 void navigation_home(struct navigation *nav);
 bool navigation_is_home(const struct navigation *nav);
+void navigation_request(struct navigation *nav, const char *url, const struct http_options *options);
+void navigation_info(struct navigation *nav);
+void navigation_sync_cookies(struct navigation_store *store);
 void navigation_open_url(struct navigation *nav, const char *target);
 void navigation_open_link(struct navigation *nav, size_t link);
 void navigation_travel(struct navigation *nav, bool forward);
