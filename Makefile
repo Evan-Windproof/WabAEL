@@ -61,9 +61,11 @@ test: $(BINARY) $(LAYOUT_TEST) $(CACHE_TEST) $(BROWSING_TEST)
 
 install: $(BINARY)
 	install -Dm755 $(BINARY) "$(DESTDIR)$(PREFIX)/bin/wabael"
+	install -Dm644 docs/wabael.1 "$(DESTDIR)$(PREFIX)/share/man/man1/wabael.1"
 
 uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/bin/wabael"
+	rm -f "$(DESTDIR)$(PREFIX)/share/man/man1/wabael.1"
 
 clean:
 	rm -rf build

@@ -1,5 +1,7 @@
 # WabAEL
 
+**Version: 1.0.0**
+
 **WabAEL — The Web, in its purest form.**
 
 WabAEL is an independent, lightweight, text-only terminal browser for Linux.
@@ -172,6 +174,49 @@ session restoration. It reduces local persistence. Websites, network
 operators, and search providers still receive ordinary network requests.
 [Privacy and file handling](docs/PRIVACY.md)
 
+## Installation
+
+### Install from Source
+
+```bash
+git clone https://github.com/Evan-Windproof/WabAEL.git
+cd WabAEL
+make
+sudo make install
+```
+
+### User-local Installation
+
+```bash
+make PREFIX="$HOME/.local" install
+```
+
+Ensure `$HOME/.local/bin` is included in your PATH.
+
+### Usage
+
+```bash
+wabael
+wabael https://example.com
+wabael --help
+man wabael
+```
+
+### Uninstallation
+
+```bash
+sudo make uninstall
+```
+
+For a user-local installation:
+
+```bash
+make PREFIX="$HOME/.local" uninstall
+```
+
+Uninstallation does not remove personal configuration
+or browsing data.
+
 ## Dependencies, Build, and Usage
 
 - Runtime and development libraries: libcurl 7.62 or later, libxml2 2.9 or
@@ -228,19 +273,30 @@ limit, certificate validation, and redirect limits.
 
 ## Development Status
 
-Phase 7 is version `0.7.0-dev`. The verification suite includes local
-HTTP and HTTPS fixtures for forms, cookies, Basic Authentication,
-response information, and downloads, as well as the earlier CLI,
-PTY, Unicode paste, and isolated-profile tests. Run `make test`
-with Python 3 and the OpenSSL command-line tool available.
+WabAEL 1.0.0 marks the first public release of the project.
 
-See [Architecture](docs/ARCHITECTURE.md) for the data flow and ownership rules.
+The initial development roadmap is complete. WabAEL is
+transitioning to regular version-based maintenance.
 
-See the [security controls](docs/SECURITY.md), [threat model](docs/THREAT_MODEL.md),
-[review findings](docs/AUDIT.md), [test instructions](docs/TESTING.md) and
-[measurements](docs/BENCHMARKS.md). Follow [SECURITY.md](SECURITY.md) for private reporting.
+Future updates will focus on reliability, bug fixes,
+security improvements, performance, and website compatibility.
+
+Independent third-party security auditing and coverage-guided
+fuzz testing have not yet been completed.
+
+There is no fixed release schedule.
+
+See [CHANGELOG.md](CHANGELOG.md) for version history
+and [ROADMAP.md](ROADMAP.md) for future maintenance plans.
 
 ## License
 
 WabAEL is licensed under the GNU General Public License, version 3. See
 [LICENSE](LICENSE) for the full text.
+
+## Name Origin
+
+Wab comes from Web, while AEL comes from the first
+three letters of Aelthoren.
+
+**WabAEL — The Web, in its purest form.**

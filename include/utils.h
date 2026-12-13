@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdint.h>
 
-#define WABAEL_VERSION "0.7.0-dev"
+#define WABAEL_VERSION "1.0.0"
 
 void secure_clear(void *data, size_t length);
 void secure_free(char *text);

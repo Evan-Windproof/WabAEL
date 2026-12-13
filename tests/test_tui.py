@@ -294,7 +294,7 @@ class TuiTests(unittest.TestCase):
             self.assertEqual(ui.screen.styles("[1]"), {(37, False)})
             self.assertEqual(ui.screen.styles("linked words"), {(36, False)})
             self.assertEqual(ui.screen.styles("multiple lines"), {(36, False)})
-            self.assertEqual(ui.screen.styles("0.7.0-dev"), {(37, False)})
+            self.assertEqual(ui.screen.styles("1.0.0"), {(37, False)})
             self.assertIn("cafe\u0301", ui.screen.text())
 
             ui.key(b"\x1bOA")  # Up at the top

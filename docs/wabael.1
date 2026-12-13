@@ -1,0 +1,230 @@
+.TH WABAEL 1 "" "WabAEL 1.0.0" "User Commands"
+
+.SH NAME
+wabael \- a lightweight text-only web browser
+
+.SH SYNOPSIS
+.B wabael
+.RI [ options ]
+.RI [ URL ]
+
+.B wabael
+.RI [ options ]
+.BI \-\-search " QUERY"
+
+.B wabael
+.B \-\-help
+
+.B wabael
+.B \-\-version
+
+.SH DESCRIPTION
+WabAEL is a lightweight, keyboard-driven,
+text-only web browser for Linux.
+
+It supports HTTP and HTTPS, tabbed browsing,
+HTML forms, bookmarks, file downloads,
+and Unicode text rendering.
+
+Without a URL, WabAEL opens its home page
+in an interactive terminal.
+
+URLs without a scheme use HTTPS by default.
+
+WabAEL does not require JavaScript
+and does not provide graphical rendering.
+
+.SH OPTIONS
+
+.TP
+.BI \-\-config " FILE"
+Load configuration from the specified INI file.
+
+.TP
+.B \-\-no-config
+Skip configuration and custom keybindings.
+
+.TP
+.B \-\-private
+Disable browsing-data writes,
+configuration writes, and session restoration.
+
+.TP
+.B \-\-no-cookies
+Disable cookies for the current run.
+
+.TP
+.BI \-\-search-url " TEMPLATE"
+Set an HTTP or HTTPS search URL template.
+The template must contain {query} in a query value.
+
+.TP
+.BI \-\-search " QUERY"
+Search for the specified query using
+the configured search provider.
+
+.TP
+.BR \-\-dump ", " \-d
+Print the web page as plain text
+without entering the interactive interface.
+Plain-text output is also used when
+input or output is redirected.
+
+.TP
+.BR \-\-help ", " \-h
+Display command-line help.
+
+.TP
+.BR \-\-version ", " \-v
+Display the current version.
+
+.SH KEYBOARD SHORTCUTS
+
+.TP
+.B Ctrl+L
+Enter a URL or search query.
+
+.TP
+.B Tab / Shift+Tab
+Select the next or previous interactive element.
+
+.TP
+.B Enter
+Activate the selected element.
+
+.TP
+.B [
+Navigate backward.
+
+.TP
+.B ]
+Navigate forward.
+
+.TP
+.B r
+Reload the current page.
+
+.TP
+.B /
+Search within the current page.
+
+.TP
+.B n / N
+Navigate between search matches.
+
+.TP
+.B t
+Open a new tab.
+
+.TP
+.B Ctrl+D
+Bookmark the current page.
+
+.TP
+.B B
+Open bookmarks.
+
+.TP
+.B Y
+Open browsing history.
+
+.TP
+.B W
+Download the selected link.
+
+.TP
+.B M
+Open the download manager.
+
+.TP
+.B Q
+Quit WabAEL.
+
+.SH FILES
+
+.TP
+.I ~/.config/wabael/
+User configuration files.
+
+.TP
+.I ~/.local/share/wabael/
+Persistent user data.
+
+.TP
+.I ~/.local/state/wabael/
+Browsing state and optional session data.
+
+.PP
+WabAEL follows the XDG Base Directory specification.
+
+.SH PRIVACY
+WabAEL does not include telemetry.
+
+Private mode disables browsing-data writes,
+configuration writes, and session restoration.
+
+Private mode does not provide network anonymity
+or hide the user's IP address.
+
+Local browsing data is not necessarily encrypted.
+
+.SH LIMITATIONS
+WabAEL does not support JavaScript,
+full CSS rendering, images, or video.
+
+Some modern websites and HTML form controls
+may not work correctly.
+
+Independent third-party security auditing
+and coverage-guided fuzz testing have not
+been completed.
+
+.SH EXAMPLES
+
+.TP
+.B wabael
+Open the home page.
+
+.TP
+.B wabael https://example.com
+Open a website.
+
+.TP
+.B wabael \-\-search "Arch Linux"
+Search the web.
+
+.TP
+.B wabael \-\-private
+Start a private browsing session.
+
+.TP
+.B wabael \-\-no-cookies https://example.com
+Open a website with cookies disabled.
+
+.TP
+.B wabael \-\-dump https://example.com
+Print a web page as plain text.
+
+.TP
+.B wabael \-\-version
+Display the installed version.
+
+.SH BUGS
+Report bugs at:
+.UR https://github.com/Evan-Windproof/WabAEL/issues
+.UE
+
+.SH AUTHOR
+Evan Windproof.
+
+.SH LICENSE
+GPL-3.0.
+
+.SH SEE ALSO
+.BR curl (1),
+.BR lynx (1),
+.BR w3m (1)
+
+.SH WEBSITE
+.UR https://github.com/Evan-Windproof/WabAEL
+.UE
