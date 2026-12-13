@@ -15,6 +15,7 @@ struct navigation_store {
     uint64_t loading_tab;
     size_t active_bytes;
     const struct search_provider *provider;
+    struct browser_profile *profile;
 };
 
 struct reading_position {
@@ -56,6 +57,7 @@ struct navigation {
     bool changed;
     bool active;
     bool needs_restore;
+    struct local_view local;
 };
 
 const struct history_entry *navigation_entry(const struct navigation *nav);
@@ -65,6 +67,8 @@ bool navigation_resize(struct navigation *nav, unsigned width);
 void navigation_activate(struct navigation *nav, unsigned width);
 void navigation_suspend(struct navigation *nav);
 void navigation_restore(struct navigation *nav);
+void navigation_local(struct navigation *nav, const char *url);
+void navigation_refresh_local(struct navigation *nav);
 void navigation_home(struct navigation *nav);
 bool navigation_is_home(const struct navigation *nav);
 void navigation_open_url(struct navigation *nav, const char *target);

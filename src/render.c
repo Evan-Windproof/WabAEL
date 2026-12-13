@@ -279,9 +279,33 @@ static bool add_link(struct rendered_page *page, char *url)
         page->links = links;
         page->link_capacity = capacity;
     }
-    page->links[page->link_count++] = (struct render_link){url, UINT32_MAX};
+    page->links[page->link_count++] = (struct render_link){.url = url, .offset = UINT32_MAX};
     page->link_bytes += bytes;
     return true;
+}
+
+bool render_local_link(struct rendered_page *page, const char *label, const char *url,
+                       unsigned action, uint64_t value)
+{
+    char *target = copy_string(url);
+    if (!target) {
+        return false;
+    }
+    if (!add_link(page, target)) {
+        free(target);
+        return false;
+    }
+    struct render_link *link = &page->links[page->link_count - 1];
+    link->offset = (uint32_t)page->length;
+    link->action = action;
+    link->value = value;
+    struct renderer render = {
+        .page = page, .style = RENDER_LINK, .active_link = (uint32_t)page->link_count
+    };
+    char marker[32];
+    snprintf(marker, sizeof(marker), " [%zu]\n", page->link_count);
+    return filter_safe_text(emit_chunk, &render, label, strlen(label)) &&
+           emit_chunk(&render, (const unsigned char *)marker, strlen(marker));
 }
 
 static bool remember_anchor(struct rendered_page *page, const xmlNode *node, bool legacy)

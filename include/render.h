@@ -22,6 +22,8 @@ struct render_span {
 struct render_link {
     char *url;
     uint32_t offset;
+    unsigned action;
+    uint64_t value;
 };
 
 struct render_anchor {
@@ -54,6 +56,8 @@ bool render_html(FILE *output, struct rendered_page *page,
 bool render_plain(FILE *output, struct rendered_page *page, const void *data, size_t length);
 /* fragment is the encoded part following '#'. */
 bool rendered_anchor_offset(const struct rendered_page *page, const char *fragment, size_t *offset);
+bool render_local_link(struct rendered_page *page, const char *label, const char *url,
+                       unsigned action, uint64_t value);
 void rendered_page_free(struct rendered_page *page);
 
 #endif

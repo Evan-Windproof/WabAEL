@@ -8,10 +8,11 @@ and “AEL” comes from the first three letters of Aelthoren.
 
 ## Built-in Homepage
 
-Run `wabael` in an interactive terminal to open the local home page
-(`wabael://home`). Press Enter or Ctrl+L to start typing. Open it again
-with Alt+Home or `H`. New tabs start on the same home page. These pages
-are generated in memory and need no network access.
+Run `wabael` in an interactive terminal to open the configured home page
+or restore a saved session when enabled. The default is the locally
+generated `wabael://home`. Press Enter or Ctrl+L to start typing. Alt+Home
+or `H` opens the configured homepage, while `I` opens the offline page.
+New tabs start offline.
 
 ## Interactive Address Bar
 
@@ -116,14 +117,41 @@ terminal prints usage.
 | Home / `g`, End / `G` | Move to the top or bottom |
 | `q`, `Q` in browsing, Ctrl+C | Quit and restore the terminal |
 
+## Settings, Bookmarks, and History
+
+Use `S` for Settings, Ctrl+D to bookmark a web page, `B` for bookmarks,
+`Y` for persistent history, `D` for browsing data, and `A` for About.
+These pages are local and can also be opened with a `wabael://` URL
+from the address bar or command line. Filter and edit records through
+their numbered actions, and confirm deletions with `y`.
+
+The INI supports a custom homepage, search provider, theme, and resource
+limits. Settings can apply a draft for this run or save it. Use
+`--config FILE` to load an alternative configuration, or
+`--no-config` to use defaults. The flags are mutually exclusive.
+[Configuration and default values](docs/CONFIGURATION.md) · [Keybindings](docs/KEYBINDINGS.md)
+
+Persistent history is separate from each tab's in-memory Back/Forward
+history. Session saving stores tab URLs, order, and the active tab only.
+When restore is enabled, WabAEL loads the active tab first and loads the
+others on demand. Explicit startup destinations take priority. Page
+documents stay in the in-memory cache.
+
 ## Privacy
 
 An explicit DuckDuckGo search sends the submitted keywords to DuckDuckGo.
 A custom provider receives the queries sent to it. Third-party services
 can see the requests they receive. Address editing sends no suggestions,
 and failed URL visits produce an error without generating a search.
-WabAEL collects no telemetry and does not persist browsing history,
-queries, cookies, or cached pages.
+WabAEL collects no telemetry. Persistent history and session save/restore
+are off by default. Explicit bookmarks and enabled persistence use local
+plaintext files. History and session URLs can contain search terms or
+other sensitive query parameters.
+
+`--private` blocks browsing-data and configuration writes, and disables
+session restoration. It reduces local persistence. Websites, network
+operators, and search providers still receive ordinary network requests.
+[Privacy and file handling](docs/PRIVACY.md)
 
 ## Dependencies, Build, and Usage
 
@@ -181,20 +209,12 @@ limit, certificate validation, and redirect limits.
 
 ## Development Status
 
-Version `0.4.1-dev` fixes oversized bracketed paste. UTF-8 characters
-may span terminal reads, and pastes are truncated at a character boundary.
-The address limit remains 16 KiB. The compatibility regression was
-reproduced on Debian 13 and in an Arch Linux container by forcing a
-short PTY write or splitting a UTF-8 character across reads. The stock
-test passed in both environments before fault injection. The fix was
-verified with normal and sanitizer builds in both environments. The
-original physical Arch Linux machine was outside this verification.
-
-Phase 4 network testing reached GitHub over HTTPS. Example Domain,
-evanwindproof.top, ArchWiki, kernel.org, and Wikipedia returned receive
-errors in the test environment. The proxy rejected DuckDuckGo Lite
-and the official HTML endpoint with CONNECT 403. Local fixtures
-verified search and result navigation.
+Phase 5 is version `0.5.0-dev`. The verification suite covers legacy
+CLI behavior, UTF-8 paste, isolated XDG profiles, local-data workflows,
+and lazy session restore. The regular and ASan/UBSan suites passed on
+Debian 13 and in an Arch Linux container. DuckDuckGo Lite live results
+remain unverified.
+Local fixtures cover search and result navigation.
 
 See [Architecture](docs/ARCHITECTURE.md) for the data flow and ownership rules.
 

@@ -48,6 +48,17 @@ static size_t receive_body(char *data, size_t size, size_t count, void *context)
     return received;
 }
 
+static long connect_timeout = 10;
+static long request_timeout = 30;
+static long max_redirects = 10;
+
+void http_configure_limits(long connect, long request, long redirects)
+{
+    connect_timeout = connect >= 1 && connect <= 10 ? connect : 10;
+    request_timeout = request >= 1 && request <= 30 ? request : 30;
+    max_redirects = redirects >= 0 && redirects <= 10 ? redirects : 10;
+}
+
 static CURLcode configure(CURL *curl, const char *url, struct body_buffer *buffer)
 {
 #define SET(option, value) do {                         \
@@ -67,11 +78,11 @@ static CURLcode configure(CURL *curl, const char *url, struct body_buffer *buffe
     SET(CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
 #endif
     SET(CURLOPT_FOLLOWLOCATION, 1L);
-    SET(CURLOPT_MAXREDIRS, 10L);
+    SET(CURLOPT_MAXREDIRS, max_redirects);
     SET(CURLOPT_SSL_VERIFYPEER, 1L);
     SET(CURLOPT_SSL_VERIFYHOST, 2L);
-    SET(CURLOPT_CONNECTTIMEOUT, 10L);
-    SET(CURLOPT_TIMEOUT, 30L);
+    SET(CURLOPT_CONNECTTIMEOUT, connect_timeout);
+    SET(CURLOPT_TIMEOUT, request_timeout);
     SET(CURLOPT_NOSIGNAL, 1L);
     SET(CURLOPT_ACCEPT_ENCODING, "");
     SET(CURLOPT_USERAGENT, "WabAEL/" WABAEL_VERSION);

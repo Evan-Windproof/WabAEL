@@ -21,6 +21,7 @@ struct browser_page *home_page(const struct search_provider *provider)
         page_free(page);
         return NULL;
     }
+    page->source = INTERNAL_HOME;
     memcpy(page->document.title, "Home", sizeof("Home"));
     return page;
 }

@@ -52,6 +52,7 @@ test: $(BINARY) $(LAYOUT_TEST) $(CACHE_TEST) $(BROWSING_TEST)
 	$(BROWSING_TEST)
 	python3 tests/test_cli.py $(BINARY)
 	python3 -B tests/test_tui.py $(BINARY)
+	python3 -B tests/test_profile.py $(BINARY)
 
 install: $(BINARY)
 	install -Dm755 $(BINARY) "$(DESTDIR)$(PREFIX)/bin/wabael"

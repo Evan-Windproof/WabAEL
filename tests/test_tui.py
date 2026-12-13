@@ -289,7 +289,7 @@ class TuiTests(unittest.TestCase):
             self.assertEqual(ui.screen.styles("[1]"), {(37, False)})
             self.assertEqual(ui.screen.styles("linked words"), {(36, False)})
             self.assertEqual(ui.screen.styles("multiple lines"), {(36, False)})
-            self.assertEqual(ui.screen.styles("0.4.1-dev"), {(37, False)})
+            self.assertEqual(ui.screen.styles("0.5.0-dev"), {(37, False)})
             self.assertIn("cafe\u0301", ui.screen.text())
 
             ui.key(b"\x1bOA")  # Up at the top
@@ -593,7 +593,9 @@ class TuiTests(unittest.TestCase):
             self.assertEqual(self.server.requests, requests)
 
             ui.open_address("wabael://home")
-            ui.wait_text("Unsupported URL scheme")
+            ui.wait_screen(lambda scr: scr.line(1).endswith("wabael://home") and
+                           "Enter Confirm" not in scr.text())
+            self.assertEqual(self.server.requests, requests)
             ui.open_address("file:///etc/hosts")
             ui.wait_text("Unsupported URL scheme")
             ui.open_address("")

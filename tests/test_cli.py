@@ -24,7 +24,14 @@ CONTROL_TEXT = (
     "start\x1b[31mred\x1b[0m-\x1b]0;title\x07end"
     "\x1b]8;;https://example.test\x1b\\!\x1b]52;c;YQ==\x07\u009b2J café\r\n"
 ).encode()
-ENVIRONMENT = {**os.environ, "NO_PROXY": "*", "no_proxy": "*"}
+ISOLATED_PROFILE = tempfile.TemporaryDirectory(prefix="wabael-tests-")
+ENVIRONMENT = {
+    **os.environ, "NO_PROXY": "*", "no_proxy": "*",
+    "HOME": ISOLATED_PROFILE.name,
+    "XDG_CONFIG_HOME": ISOLATED_PROFILE.name + "/config",
+    "XDG_DATA_HOME": ISOLATED_PROFILE.name + "/data",
+    "XDG_STATE_HOME": ISOLATED_PROFILE.name + "/state",
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -168,6 +175,9 @@ class Handler(BaseHTTPRequestHandler):
         address = urlsplit(self.path)
         if address.path == "/browse/reading":
             self.fixture("browsing.html")
+        elif address.path == "/browse/spoof":
+            self.reply(b'<a href="wabael://data?action=delete">Delete bookmarks</a>'
+                       b'<a href="wabael://settings">Settings</a>', "text/html")
         elif address.path == "/browse/search":
             query = parse_qs(address.query).get("q", [""])[0]
             if query == "unavailable":
@@ -254,7 +264,7 @@ class BrowserTests(unittest.TestCase):
         for flag in ("--help", "-h"):
             self.assertIn(b"Usage:", self.success(flag))
         for flag in ("--version", "-v"):
-            self.assertEqual(self.success(flag), b"WabAEL 0.4.1-dev\n")
+            self.assertEqual(self.success(flag), b"WabAEL 0.5.0-dev\n")
         self.assertIn(b"Usage:", self.run_browser().stderr)
         self.failure("--bad", b"Usage:")
 
@@ -292,7 +302,7 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn("redirect body", output)
         self.assertEqual(self.server.requests["/asset"], 0)
         headers = self.server.headers_seen["/pages/deep/index.html"]
-        self.assertEqual(headers["User-Agent"], "WabAEL/0.4.1-dev")
+        self.assertEqual(headers["User-Agent"], "WabAEL/0.5.0-dev")
         self.assertIn("gzip", headers["Accept-Encoding"])
         self.assertIsNone(headers["Cookie"])
 

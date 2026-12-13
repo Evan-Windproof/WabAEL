@@ -6,6 +6,7 @@
 #include "tabs.h"
 #include "input.h"
 #include "home.h"
+#include "local_ui.h"
 #include "theme.h"
 #include "utils.h"
 
@@ -21,16 +22,6 @@
 #define MIN_ROWS 7
 #define MIN_COLUMNS 24
 #define NUMBER_DIGITS 10
-#define ALT_BACK (KEY_MAX + 1)
-#define ALT_FORWARD (KEY_MAX + 2)
-#define TAB_NEXT (KEY_MAX + 3)
-#define TAB_PREVIOUS (KEY_MAX + 4)
-#define LINK_NEW_TAB (KEY_MAX + 5)
-#define ALT_HOME (KEY_MAX + 6)
-#define PASTE_START (KEY_MAX + 7)
-#define PASTE_END (KEY_MAX + 8)
-#define ALT_TAB_FIRST (KEY_MAX + 9)
-
 enum input_mode { BROWSING, ADDRESS_EDIT, FIND_EDIT, NUMBER_EDIT };
 
 struct view {
@@ -40,6 +31,9 @@ struct view {
     int width;
     int height;
     bool detail;
+    bool exit_confirm;
+    struct key_bindings bindings;
+    struct local_interaction local;
     bool tab_bar;
     bool find_active;
     bool pasting;
@@ -159,7 +153,7 @@ static void draw_line(int y, unsigned width, const struct rendered_page *page,
                                kind & RENDER_HEADING ? THEME_HEADING : THEME_TEXT;
         struct theme_style style = theme->roles[role];
         if (selected && kind & RENDER_LINK && page->spans[span].link == selected) {
-            style.attrs |= A_REVERSE | A_BOLD;
+            style = theme->roles[THEME_SELECTED];
         }
         if (kind & RENDER_HEADING) {
             style.attrs |= A_BOLD;
@@ -171,7 +165,11 @@ static void draw_line(int y, unsigned width, const struct rendered_page *page,
             ++match;
         }
         if (match < find->count && find->matches[match].start < next) {
-            style.attrs |= match == find->current ? A_REVERSE | A_BOLD : A_UNDERLINE | A_BOLD;
+            if (match == find->current) {
+                style = theme->roles[THEME_MATCH];
+            } else {
+                style.attrs |= A_UNDERLINE | A_BOLD;
+            }
         }
         offset = next;
         if (glyph.columns > width - column) {
@@ -201,7 +199,7 @@ static void draw_status(const struct view *view, const struct navigation *nav,
     }
     const char *protocol = strlen(entry->final_url) >= 8 && ascii_equal(entry->final_url, "https://", 8)
         ? "HTTPS" : "HTTP";
-    if (navigation_is_home(nav)) {
+    if (internal_route(entry->final_url)) {
         snprintf(status, sizeof(status), "Local page");
     } else {
         snprintf(status, sizeof(status), "HTTP %ld | %s", entry->status, protocol);
@@ -215,7 +213,7 @@ static void draw_status(const struct view *view, const struct navigation *nav,
     unsigned status_width = (unsigned)strlen(status);
     unsigned progress_width = (unsigned)strlen(progress);
     if (status_width + progress_width + 1 > width) {
-        if (!navigation_is_home(nav)) {
+        if (!internal_route(entry->final_url)) {
             snprintf(status, sizeof(status), "%ld %s", entry->status, protocol);
         }
         status_width = (unsigned)strlen(status);
@@ -245,7 +243,7 @@ static size_t selected_link(const struct navigation *nav)
 static void sync_view(struct view *view, const struct navigation *nav)
 {
     const struct history_entry *entry = navigation_entry(nav);
-    view->detail = nav->pending.request || view->mode == NUMBER_EDIT || view->mode == FIND_EDIT ||
+    view->detail = view->local.mode != LOCAL_IDLE || view->exit_confirm || nav->pending.request || view->mode == NUMBER_EDIT || view->mode == FIND_EDIT ||
                    nav->message[0] || selected_link(nav) || view->find_active;
     view->top = entry ? scroll_move(layout_line_at(&nav->layout, entry->position.offset),
                                    nav->layout.count, visible_rows(view), 0, true) : 0;
@@ -281,7 +279,15 @@ static void draw_detail(struct view *view, const struct browser_tab *tab, const 
     const struct navigation *nav = &tab->nav;
     int row = view->height - 3;
     unsigned width = (unsigned)view->width;
-    if (nav->pending.request) {
+    if (view->exit_confirm) {
+        draw_label(row, 0, width, "Quit WabAEL? [y/N]", theme->roles[THEME_WARNING]);
+    } else if (view->local.mode == LOCAL_CONFIRMING) {
+        draw_label(row, 0, width, view->local.prompt, theme->roles[THEME_WARNING]);
+    } else if (view->local.mode == LOCAL_EDITING) {
+        unsigned x = draw_label(row, 0, width - 2, view->local.prompt, theme->roles[THEME_LABEL]);
+        x = draw_label(row, x, width - 1, ": ", theme->roles[THEME_LABEL]);
+        draw_editor(row, x, width, &view->editor, theme->roles[THEME_TEXT]);
+    } else if (nav->pending.request) {
         unsigned x = draw_label(row, 0, width, "Loading ", theme->roles[THEME_WARNING]);
         draw_label(row, x, width, nav->pending.url, theme->roles[THEME_LABEL]);
     } else if (view->mode == FIND_EDIT) {
@@ -294,7 +300,12 @@ static void draw_detail(struct view *view, const struct browser_tab *tab, const 
     } else if (nav->message[0]) {
         draw_label(row, 0, width, nav->message, theme->roles[nav->error ? THEME_ERROR : THEME_LABEL]);
     } else if (selected_link(nav)) {
-        const char *target = nav->page->document.links[selected_link(nav) - 1].url;
+        const struct render_link *link = &nav->page->document.links[selected_link(nav) - 1];
+        if (link->action && nav->page->source) {
+            draw_label(row, 0, width, "Local action | Enter to activate", theme->roles[THEME_LABEL]);
+            return;
+        }
+        const char *target = link->url;
         unsigned x = draw_label(row, 0, width, "Link: ", theme->roles[THEME_LABEL]);
         const char *remaining = target + view->preview_start;
         size_t bytes;
@@ -345,10 +356,7 @@ static void draw_tabs(const struct browser_tabs *tabs, unsigned width, const str
         unsigned end = start + slot - 1;
         char prefix[16];
         snprintf(prefix, sizeof(prefix), "[%u ", (unsigned)number + 1);
-        struct theme_style style = theme->roles[number == tabs->current ? THEME_HEADING : THEME_LABEL];
-        if (number == tabs->current) {
-            style.attrs |= A_REVERSE;
-        }
+        struct theme_style style = theme->roles[number == tabs->current ? THEME_TAB : THEME_LABEL];
         unsigned x = draw_label(2, start, end, prefix, style);
         x = draw_label(2, x, end, title, style);
         draw_label(2, x, end + 1, "]", style);
@@ -379,12 +387,17 @@ static void draw_view(struct view *view, const struct browser_tabs *tabs, const 
     draw_label(0, width - version_width, width, WABAEL_VERSION, theme->roles[THEME_LABEL]);
     bool ready = !nav->pending.request;
     unsigned controls = width >= 52 ? (width - 22) / 2 : 8;
-    unsigned x = draw_label(0, controls, width, width >= 52 ? "[ Back " : "[ ",
+    if (nav->store->profile->private_mode) {
+        draw_label(0, 0, width - version_width, "WabAEL · Private", theme->roles[THEME_HEADING]);
+    }
+    unsigned x = nav->store->profile->private_mode ? controls : draw_label(0, controls, width, width >= 52 ? "[ Back " : "[ ",
                             theme->roles[ready && nav->current ? THEME_TEXT : THEME_LABEL]);
-    x = draw_label(0, x, width, width >= 52 ? "] Forward " : "] ",
-                   theme->roles[ready && nav->current + 1 < nav->count ? THEME_TEXT : THEME_LABEL]);
-    draw_label(0, x, width, width >= 52 ? "R Reload" : "R",
-               theme->roles[ready ? THEME_TEXT : THEME_LABEL]);
+    if (!nav->store->profile->private_mode) {
+        x = draw_label(0, x, width, width >= 52 ? "] Forward " : "] ",
+                       theme->roles[ready && nav->current + 1 < nav->count ? THEME_TEXT : THEME_LABEL]);
+        draw_label(0, x, width, width >= 52 ? "R Reload" : "R",
+                   theme->roles[ready ? THEME_TEXT : THEME_LABEL]);
+    }
 
     x = draw_label(1, 0, width, "URL: ", theme->roles[THEME_LABEL]);
     const struct history_entry *entry = navigation_entry(nav);
@@ -401,20 +414,37 @@ static void draw_view(struct view *view, const struct browser_tabs *tabs, const 
         draw_line((int)row + 2 + view->tab_bar, width, &nav->page->document,
                   nav->layout.lines[view->top + row], selected_link(nav), &tab->find, theme);
     }
-    if (view->detail && view->mode != FIND_EDIT) {
+    if (view->detail && view->mode != FIND_EDIT && view->local.mode != LOCAL_EDITING) {
         draw_detail(view, tab, theme);
     }
     draw_status(view, nav, theme);
     const char *shortcuts = nav->pending.request ? "Esc Cancel | Q Quit" :
+        view->local.mode == LOCAL_EDITING ? "Enter Confirm | Esc Cancel" :
         view->mode == NUMBER_EDIT ? "Enter Open | Esc Cancel" :
         view->mode != BROWSING ? "Enter Confirm | Esc Cancel" :
         width >= 50 ? "Ctrl+L URL | t Tab | / Find | Tab Links | Q Quit" :
         width >= 34 ? "Ctrl+L URL | / Find | t Tab | Q" : "Ctrl+L URL | / Find | Q";
+    char custom[128];
+    if (!nav->pending.request && view->mode == BROWSING && view->local.mode == LOCAL_IDLE) {
+        char address[24], find[24], tabkey[24], quit[24];
+        bindings_hint(&view->bindings, "address", "Ctrl+L", address);
+        bindings_hint(&view->bindings, "find", "/", find);
+        bindings_hint(&view->bindings, "new_tab", "t", tabkey);
+        bindings_hint(&view->bindings, "quit", "Q", quit);
+        if (width >= 40) {
+            snprintf(custom, sizeof(custom), "%s URL | %s Tab | %s Find | %s Quit",
+                     address, tabkey, find, quit);
+        } else {
+            snprintf(custom, sizeof(custom), "%s URL | %s Find", address, find);
+        }
+        shortcuts = custom;
+    }
     draw_label(view->height - 1, 0, width - 1, shortcuts, theme->roles[THEME_LABEL]);
-    bool editing = view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT;
+    bool editing = view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT ||
+                   view->local.mode == LOCAL_EDITING;
     if (view->mode == ADDRESS_EDIT) {
         draw_editor(1, x, width, &view->editor, theme->roles[THEME_URL]);
-    } else if (view->mode == FIND_EDIT) {
+    } else if (view->mode == FIND_EDIT || view->local.mode == LOCAL_EDITING) {
         draw_detail(view, tab, theme);
     }
     curs_set(editing ? 1 : 0);
@@ -559,7 +589,10 @@ static void accept_editor(struct view *view, struct browser_tab *tab)
     if (view->mode == ADDRESS_EDIT) {
         char *target = NULL;
         const char *error;
-        if (address_url(nav->store->provider, view->editor.text, &target, &error)) {
+        const char *typed = ini_trim(view->editor.text);
+        if (internal_route(typed)) {
+            navigation_local(nav, typed);
+        } else if (address_url(nav->store->provider, typed, &target, &error)) {
             navigation_open_url(nav, target);
             free(target);
         } else {
@@ -581,11 +614,16 @@ static void accept_editor(struct view *view, struct browser_tab *tab)
 static bool edit_key(struct view *view, struct browser_tab *tab, int key, bool special)
 {
     struct text_input *input = &view->editor;
-    size_t limit = view->mode == ADDRESS_EDIT ? INPUT_LIMIT : FIND_QUERY_LIMIT;
+    size_t limit = view->mode == FIND_EDIT ? FIND_QUERY_LIMIT : INPUT_LIMIT;
     if (!special && key == 27) {
         view->mode = BROWSING;
+        view->local.mode = LOCAL_IDLE;
     } else if ((!special && (key == '\n' || key == '\r')) || (special && key == KEY_ENTER)) {
-        accept_editor(view, tab);
+        if (view->local.mode == LOCAL_EDITING) {
+            local_submit(&view->local, &tab->nav, input->text, &view->bindings);
+        } else {
+            accept_editor(view, tab);
+        }
     } else if ((special && key == KEY_HOME) || (!special && key == 1)) {
         input->cursor = 0;
     } else if ((special && key == KEY_END) || (!special && key == 5)) {
@@ -606,6 +644,18 @@ static bool edit_key(struct view *view, struct browser_tab *tab, int key, bool s
     return true;
 }
 
+static bool text_editing(const struct view *view)
+{
+    return view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT || view->local.mode == LOCAL_EDITING;
+}
+
+static void open_selection(struct view *view, struct navigation *nav, size_t number)
+{
+    if (!local_select(&view->local, nav, number, &view->editor)) {
+        navigation_open_link(nav, number);
+    }
+}
+
 static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bool special)
 {
     struct browser_tab *tab = tabs_current(tabs);
@@ -613,17 +663,25 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
     if (key == PASTE_START || key == PASTE_END) {
         view->pasting = key == PASTE_START;
         view->paste = (struct paste_input){0};
-        return key == PASTE_END && (view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT);
+        return key == PASTE_END && text_editing(view);
     }
     if (view->pasting) {
-        if (!special && (view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT)) {
-            size_t limit = view->mode == ADDRESS_EDIT ? INPUT_LIMIT : FIND_QUERY_LIMIT;
+        if (!special && text_editing(view)) {
+            size_t limit = view->mode == FIND_EDIT ? FIND_QUERY_LIMIT : INPUT_LIMIT;
             input_paste_byte(&view->editor, &view->paste, (unsigned char)key, limit);
         }
         return false;
     }
-    if (view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT) {
+    if (text_editing(view)) {
         return edit_key(view, tab, key, special);
+    }
+    if (view->local.mode == LOCAL_CONFIRMING) {
+        if (key == 'y' || key == 'Y') {
+            local_submit(&view->local, nav, "", &view->bindings);
+        } else if (key == 'n' || key == 'N' || key == 27) {
+            view->local.mode = LOCAL_IDLE;
+        }
+        return true;
     }
 
     bool enter = key == '\n' || key == '\r' || key == KEY_ENTER;
@@ -635,7 +693,7 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
             size_t number = read_number(view);
             view->mode = BROWSING;
             if (enter) {
-                navigation_open_link(nav, number);
+                open_selection(view, nav, number);
             }
         } else if (key == KEY_BACKSPACE || key == 127 || key == 8) {
             view->number[--view->digits] = '\0';
@@ -646,6 +704,8 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
         return true;
     }
 
+    key = bindings_dispatch(&view->bindings, key);
+    enter = key == '\n' || key == '\r' || key == KEY_ENTER;
     if (key == 't' || key == 20) {
         tabs_new(tabs, NULL);
     } else if (key == 'x' || key == 23) {
@@ -664,7 +724,15 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
         }
     } else if (key == 'H' || key == ALT_HOME) {
         navigation_home(nav);
-    } else if (key == 12 || (enter && navigation_is_home(nav))) {
+    } else if (key == 'I') {
+        navigation_local(nav, HOME_URL);
+    } else if (key == 'S' || key == 'B' || key == 'Y' || key == 8 || key == 'D' || key == 'A') {
+        enum internal_page target = key == 'S' ? INTERNAL_SETTINGS : key == 'B' ? INTERNAL_BOOKMARKS :
+                                    key == 'D' ? INTERNAL_DATA : key == 'A' ? INTERNAL_ABOUT : INTERNAL_HISTORY;
+        navigation_local(nav, internal_address(target));
+    } else if (key == 4) {
+        local_bookmark(&view->local, nav, &view->editor);
+    } else if (key == 12 || (enter && navigation_is_home(nav) && !selected_link(nav))) {
         start_editor(view, tab, ADDRESS_EDIT);
     } else if (key == '/' || key == 6) {
         if (nav->page) {
@@ -684,11 +752,15 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
         view->number[1] = '\0';
         view->digits = 1;
     } else if ((key == 'T' || key == LINK_NEW_TAB) && selected_link(nav)) {
-        tabs_new(tabs, nav->page->document.links[selected_link(nav) - 1].url);
+        const struct render_link *link = &nav->page->document.links[selected_link(nav) - 1];
+        if (!link->action) {
+            tabs_new(tabs, link->url);
+        }
     } else if (enter && selected_link(nav)) {
-        navigation_open_link(nav, selected_link(nav));
-    } else if (key == '\t' || key == KEY_BTAB) {
-        select_link(view, nav, key == KEY_BTAB);
+        open_selection(view, nav, selected_link(nav));
+    } else if (key == '\t' || key == KEY_BTAB || (nav->page &&
+               nav->page->source == INTERNAL_SETTINGS && (key == KEY_UP || key == KEY_DOWN))) {
+        select_link(view, nav, key == KEY_BTAB || key == KEY_UP);
     } else if (key == 27) {
         if (tab->find.query[0]) {
             find_free(&tab->find);
@@ -698,6 +770,7 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
         view->preview_start = 0;
         navigation_message(nav, "", false);
     } else if (!small(view) && selected_link(nav) && !nav->message[0] &&
+               !nav->page->document.links[selected_link(nav) - 1].action &&
                (key == KEY_LEFT || key == KEY_RIGHT)) {
         page_preview(view, nav, key == KEY_RIGHT);
     } else if (key == '[' || key == ']' || key == ALT_BACK || key == ALT_FORWARD) {
@@ -731,22 +804,31 @@ static bool wait_for_event(struct navigation *nav, const sigset_t *wait_mask)
                    wait_mask) >= 0 || errno == EINTR;
 }
 
-static bool event_loop(struct browser_tabs *tabs, const sigset_t *wait_mask)
+static bool event_loop(struct browser_tabs *tabs, const sigset_t *wait_mask, bool *save_session)
 {
     struct view view = {0};
     struct theme theme;
-    theme_init(&theme);
+    char previous_preset[24] = "";
+    char previous_colors[10][16] = {{0}};
+    struct browser_profile *profile = tabs->store.profile;
+    bool keys_bad = !profile->no_config && *profile->keys_file &&
+                    !bindings_load(&view.bindings, profile->keys_file);
+    if (keys_bad) {
+        navigation_message(&tabs_current(tabs)->nav, "Some keybindings were invalid or conflicting", true);
+    }
     bool redraw = true;
     bool resized = true;
     uint64_t last_tab = 0;
 
     while (!stop_signal && tabs->count) {
+        tabs_load_current(tabs);
         struct browser_tab *tab = tabs_current(tabs);
         struct navigation *nav = &tab->nav;
         navigation_restore(nav);
         if (nav->tab_id != last_tab) {
             last_tab = nav->tab_id;
             view.mode = BROWSING;
+            view.local.mode = LOCAL_IDLE;
             view.preview_start = 0;
             view.preview_next = 0;
             redraw = true;
@@ -770,6 +852,15 @@ static bool event_loop(struct browser_tabs *tabs, const sigset_t *wait_mask)
             view.tab_bar = tabs->count > 1;
             view.find_active = tab->find.query[0] != '\0';
             sync_view(&view, nav);
+            bool preview = nav->page && nav->page->source == INTERNAL_SETTINGS &&
+                           nav->local.preview_theme && nav->local.draft;
+            const struct browser_config *colors = preview ? nav->local.draft : &profile->config;
+            if (strcmp(previous_preset, colors->theme) ||
+                memcmp(previous_colors, colors->colors, sizeof(previous_colors))) {
+                theme_init(&theme, colors);
+                strcpy(previous_preset, colors->theme);
+                memcpy(previous_colors, colors->colors, sizeof(previous_colors));
+            }
             draw_view(&view, tabs, &theme);
             redraw = false;
         }
@@ -785,17 +876,37 @@ static bool event_loop(struct browser_tabs *tabs, const sigset_t *wait_mask)
             kind = get_wch(&key);
         }
         if (kind != ERR) {
-            if (kind == OK && !view.pasting &&
-                (key == 3 || (view.mode != ADDRESS_EDIT && view.mode != FIND_EDIT &&
-                              (key == L'q' || key == L'Q')))) {
+            if (kind == OK && !view.pasting && key == 3) {
                 break;
+            }
+            if (view.exit_confirm && kind == OK) {
+                view.exit_confirm = false;
+                if (key == 'y' || key == 'Y') {
+                    *save_session = true;
+                    break;
+                }
+                redraw = true;
+                continue;
+            }
+            if (!view.pasting && !text_editing(&view) && view.local.mode == LOCAL_IDLE &&
+                (key <= 127 || kind == KEY_CODE_YES)) {
+                int mapped = bindings_dispatch(&view.bindings, (int)key);
+                if (mapped == 'q' || mapped == 'Q') {
+                    if (!profile->config.confirm_exit) {
+                        *save_session = true;
+                        break;
+                    }
+                    view.exit_confirm = true;
+                    redraw = true;
+                    continue;
+                }
             }
             if (kind == KEY_CODE_YES && key == KEY_RESIZE) {
                 resized = true;
             } else if (kind == KEY_CODE_YES || key <= 0x10ffff) {
                 /* A Unicode code point can have the same value as an ncurses key code. */
                 if (kind == OK && key > 127 && !view.pasting) {
-                    if (view.mode == ADDRESS_EDIT || view.mode == FIND_EDIT) {
+                    if (text_editing(&view)) {
                         redraw = edit_key(&view, tab, (int)key, false);
                     }
                 } else {
@@ -843,7 +954,7 @@ static void define_shortcuts(void)
     }
 }
 
-bool tui_run(const char *url, const struct search_provider *provider)
+bool tui_run(const char *url, struct browser_profile *profile)
 {
     layout_locale();
     sigset_t watched;
@@ -869,7 +980,10 @@ bool tui_run(const char *url, const struct search_provider *provider)
     }
     SCREEN *screen = newterm(NULL, stdout, stdin);
     bool success = false;
-    struct browser_tabs tabs = {.width = MIN_COLUMNS, .store.provider = provider};
+    bool save_session = false;
+    struct browser_tabs tabs = {.width = MIN_COLUMNS,
+        .store = {.provider = &profile->provider, .profile = profile}};
+
     if (screen) {
         struct sigaction action = {.sa_handler = on_signal};
         sigemptyset(&action.sa_mask);
@@ -891,8 +1005,8 @@ bool tui_run(const char *url, const struct search_provider *provider)
             int cursor = curs_set(0);
             fputs("\033[?2004h", stdout);
             fflush(stdout);
-            if (tabs_new(&tabs, url)) {
-                success = event_loop(&tabs, &wait_mask);
+            if (tabs_start(&tabs, url)) {
+                success = event_loop(&tabs, &wait_mask, &save_session);
             }
             fputs("\033[?2004l", stdout);
             fflush(stdout);
@@ -919,6 +1033,10 @@ bool tui_run(const char *url, const struct search_provider *provider)
             fputc('\n', stderr);
             success = false;
         }
+    }
+    if (success && save_session && !stop_signal && !tabs_save(&tabs)) {
+        fputs("wabael: unable to save session\n", stderr);
+        success = false;
     }
     tabs_free(&tabs);
     return success;

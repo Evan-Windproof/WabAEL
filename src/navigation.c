@@ -91,7 +91,9 @@ static bool make_entry(struct history_entry *entry, const char *requested, const
 static void retain_previous(struct navigation *nav, struct browser_page *old, uint64_t old_id)
 {
     if (old) {
-        if (history_references(nav, old_id)) {
+        if (old->source > INTERNAL_HOME) {
+            page_free(old);
+        } else if (history_references(nav, old_id)) {
             cache_put(&nav->store->cache, old_id, old);
         } else {
             page_free(old);
@@ -211,7 +213,7 @@ void navigation_open_link(struct navigation *nav, size_t number)
     navigation_open_url(nav, nav->page->document.links[number - 1].url);
 }
 
-static void visit_home(struct navigation *nav, enum navigation_action action, size_t index);
+static void visit_local(struct navigation *nav, const char *url, enum navigation_action action, size_t index);
 
 void navigation_travel(struct navigation *nav, bool forward)
 {
@@ -224,15 +226,15 @@ void navigation_travel(struct navigation *nav, bool forward)
     }
     size_t index = forward ? nav->current + 1 : nav->current - 1;
     const struct history_entry *target = &nav->history[index];
+    if (internal_route(target->request_url)) {
+        visit_local(nav, target->request_url, NAV_HISTORY, index);
+        return;
+    }
     uint64_t old_id = navigation_entry(nav)->document_id;
     if (!nav->page || target->document_id != old_id) {
         const struct browser_page *cached = cache_peek(&nav->store->cache, target->document_id);
         if (!cached) {
-            if (strcmp(target->request_url, HOME_URL) == 0) {
-                visit_home(nav, NAV_HISTORY, index);
-            } else {
-                start(nav, target->request_url, NAV_HISTORY, index);
-            }
+            start(nav, target->request_url, NAV_HISTORY, index);
             return;
         }
         struct text_layout layout = {0};
@@ -260,8 +262,8 @@ void navigation_reload(struct navigation *nav)
     }
     const struct history_entry *entry = navigation_entry(nav);
     const char *url = entry ? entry->request_url : nav->initial_url;
-    if (!url || strcmp(url, HOME_URL) == 0) {
-        visit_home(nav, entry ? NAV_RELOAD : NAV_OPEN, nav->current);
+    if (!url || internal_route(url)) {
+        visit_local(nav, url ? url : HOME_URL, entry ? NAV_RELOAD : NAV_OPEN, nav->current);
     } else {
         start(nav, url, entry ? NAV_RELOAD : NAV_OPEN, nav->current);
     }
@@ -328,7 +330,9 @@ static void commit_response(struct navigation *nav, struct browser_page *page,
         if (pos.offset > page->document.length) {
             pos.offset = page->document.length;
         }
-        if (action == NAV_RELOAD && nav->page && pos.link) {
+        if (page->source) {
+            pos.link = 0;
+        } else if (action == NAV_RELOAD && nav->page && pos.link) {
             const char *selected = nav->page->document.links[pos.link - 1].url;
             pos.link = 0;
             for (size_t link = 0; link < page->document.link_count; ++link) {
@@ -389,8 +393,16 @@ void navigation_update(struct navigation *nav)
         struct browser_page *page = page_create(&response, nav->message);
         http_response_free(&response);
         if (page) {
-            commit_response(nav, page, nav->pending.url, nav->pending.action,
-                            nav->pending.index);
+            uint64_t before = nav->store->last_document;
+            commit_response(nav, page, nav->pending.url, nav->pending.action, nav->pending.index);
+            struct browser_profile *profile = nav->store->profile;
+            if (profile && profile->config.save_history && !profile->private_mode &&
+                before != nav->store->last_document) {
+                const struct history_entry *entry = navigation_entry(nav);
+                if (!record_change(profile, VISITS, RECORD_ADD, 0, entry->title, entry->final_url)) {
+                    navigation_message(nav, "Unable to save browsing history", true);
+                }
+            }
         } else {
             nav->error = true;
         }
@@ -400,13 +412,16 @@ void navigation_update(struct navigation *nav)
     clear_request(nav);
 }
 
-static void visit_home(struct navigation *nav, enum navigation_action action, size_t index)
+static void visit_local(struct navigation *nav, const char *url, enum navigation_action action,
+                        size_t index)
 {
-    struct browser_page *page = home_page(nav->store->provider);
+    struct browser_page *page = nav->store->profile ?
+        internal_build(url, nav->store->profile, &nav->local, nav->store->cache.count,
+                       nav->store->cache.bytes) : home_page(nav->store->provider);
     if (page) {
-        commit_response(nav, page, HOME_URL, action, index);
+        commit_response(nav, page, url, action, index);
     } else {
-        navigation_message(nav, "Unable to build the home page", true);
+        navigation_message(nav, "Unable to build the local page", true);
     }
 }
 
@@ -416,21 +431,47 @@ bool navigation_is_home(const struct navigation *nav)
     return entry && strcmp(entry->final_url, HOME_URL) == 0;
 }
 
+void navigation_local(struct navigation *nav, const char *url)
+{
+    if (nav->pending.request || !internal_route(url)) {
+        return;
+    }
+    const struct history_entry *entry = navigation_entry(nav);
+    if (entry && !strcmp(entry->final_url, url)) {
+        return;
+    }
+    nav->local.offset = 0;
+    nav->local.filter[0] = 0;
+    visit_local(nav, url, NAV_OPEN, 0);
+}
+
+void navigation_refresh_local(struct navigation *nav)
+{
+    if (nav->page && nav->page->source) {
+        visit_local(nav, navigation_entry(nav)->request_url, NAV_RELOAD, nav->current);
+    }
+}
+
 void navigation_home(struct navigation *nav)
 {
-    if (!nav->pending.request && (!navigation_is_home(nav) || !nav->page)) {
-        visit_home(nav, navigation_is_home(nav) ? NAV_HISTORY : NAV_OPEN, nav->current);
+    const struct browser_profile *profile = nav->store->profile;
+    const char *url = profile ? profile->config.homepage : HOME_URL;
+    if (!strcmp(url, HOME_URL)) {
+        navigation_local(nav, HOME_URL);
+    } else {
+        navigation_open_url(nav, url);
     }
 }
 
 void navigation_restore(struct navigation *nav)
 {
-    if (nav->needs_restore && !nav->pending.request && !nav->store->loading_tab) {
-        nav->needs_restore = false;
+    if (nav->needs_restore && !nav->pending.request) {
         const struct history_entry *entry = navigation_entry(nav);
-        if (navigation_is_home(nav)) {
-            visit_home(nav, NAV_HISTORY, nav->current);
-        } else {
+        if (internal_route(entry->request_url)) {
+            nav->needs_restore = false;
+            visit_local(nav, entry->request_url, NAV_HISTORY, nav->current);
+        } else if (!nav->store->loading_tab) {
+            nav->needs_restore = false;
             start(nav, entry->request_url, NAV_HISTORY, nav->current);
         }
     }
@@ -474,6 +515,7 @@ void navigation_free(struct navigation *nav)
         entry_free(&nav->history[index]);
     }
     page_free(nav->page);
+    free(nav->local.draft);
     layout_free(&nav->layout);
     if (nav->active) {
         nav->store->active_bytes = 0;

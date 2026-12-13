@@ -19,7 +19,7 @@ Tabs ↔ navigation/history ↔ shared cache ← document, links, anchors
 | --- | --- |
 | `main.c` | Parses options, initializes libraries, and selects interactive or dump mode. |
 | `input.c` | Edits a bounded UTF-8 buffer at code-point boundaries. One editor belongs to the terminal view. |
-| `search.c` | Classifies addresses, validates session provider templates, and percent-encodes explicit submissions. Provider templates borrow a static or argv string and own no persistent data. |
+| `search.c` | Classifies addresses, validates session provider templates, and percent-encodes explicit submissions. Provider templates borrow the runtime profile or an argv string. |
 | `home.c` | Builds a local page with the same owned document representation as a network page. |
 | `http.c`, `url.c` | Validate HTTP(S), handle transfers, normalize targets, and return owned responses and URLs. |
 | `html.c`, `render.c`, `page.c` | Parse HTML and create immutable UTF-8 text, styles, links, and anchor offsets. Release the raw transfer body and DOM after rendering. |
@@ -97,9 +97,9 @@ scheme fails locally. The provider template permits its sole placeholder
 only inside a query value and validates the final HTTP(S) URL. The query
 can change the query value without changing the scheme or authority.
 
-The local page is generated in `home.c`. Only built-in actions can enter
-it. Its protocol is rejected by address navigation, link extraction,
-and the HTTP layer.
+The offline home page is generated in `home.c`. Explicit local addresses
+and built-in actions use the internal router. Web link extraction and
+the HTTP layer reject the internal protocol.
 
 ## Find and terminal safety
 
@@ -116,3 +116,48 @@ external entities and the renderer bounds DOM traversal and metadata.
 Page text and URLs pass through the shared terminal control filter before
 drawing. The browser never fetches embedded resources or persists
 session browsing data.
+
+
+## Profile, configuration, and trusted pages
+
+A browser profile owns the validated preferences and XDG paths. CLI
+provider overrides are applied after the file, then private mode
+disables history and session persistence. The theme and keybinding
+tables are runtime data. Keybinding dispatch applies only to browsing
+commands, keeping text controls and reliable quit and escape handling
+independent. Settings drafts belong to a tab. Apply updates the profile
+and subsequent transfers, while Save also persists edited fields.
+
+The internal router accepts explicit local addresses from the user or
+browser navigation. A generated document carries a trusted source tag
+and its local actions carry typed metadata. A normal HTML link never
+receives that metadata, and Web URL resolution accepts only HTTP(S).
+The TUI checks the source before dispatching local actions. Internal
+pages share the renderer and Back/Forward navigation. Settings and
+data views are rebuilt after reactivation instead of reusing stale
+management actions.
+
+## Storage transactions and session restore
+
+The storage module opens directory components with `openat` and
+`O_NOFOLLOW`, bounds file reads, and accepts owned regular files that
+are not writable by other users. Mutations acquire a directory lock
+before reading existing data. Configuration changes merge edited
+fields into the file under that lock. Bookmark edits and visit appends
+also read the latest snapshot under lock. Concurrent session saves
+replace whole snapshots, with the last successful close winning.
+
+Writes use an exclusive sibling temporary file, checked writes and
+close, file sync, atomic rename, and a directory sync. The temporary
+file is removed on failure. Deletion under the same lock addresses
+one explicitly managed file. Clearing cache entries frees only
+inactive snapshots, and clearing a saved session leaves live tabs
+in place. For file fields and limits, see [Configuration](CONFIGURATION.md).
+
+Persistent history stores successful external requests separately from
+each tab's Back/Forward list. Session recovery creates deferred tabs
+from validated entries, then activates the saved tab first. Requests
+for deferred tabs start when selected and the shared transfer slot is
+free. Persisted documents never include page text, cookies, search
+editor contents, or caches. Only an explicit normal quit saves a
+session when enabled.

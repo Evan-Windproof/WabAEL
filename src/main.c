@@ -1,4 +1,5 @@
 #include "page.h"
+#include "profile.h"
 #include "search.h"
 #include "tui.h"
 #include "url.h"
@@ -12,11 +13,13 @@
 
 static void usage(FILE *output)
 {
-    fputs("Usage: wabael [--search-url TEMPLATE] [--dump | -d] [URL | --search QUERY]\n"
+    fputs("Usage: wabael [--config FILE | --no-config] [--private] [--search-url TEMPLATE] [--dump | -d] [URL | --search QUERY]\n"
           "       wabael --help | -h\n"
           "       wabael --version | -v\n"
           "\nWithout a URL, open the home page in an interactive terminal.\n"
           "Use Ctrl+L to enter an address or query. URLs without a scheme use HTTPS.\n"
+          "--private disables browsing-data writes, configuration writes, and session restore.\n"
+          "--config chooses an INI file; --no-config skips configuration and keybindings.\n"
           "--search-url sets an HTTP(S) search template with {query} in a query value.\n"
           "--dump prints plain text, as when input or output is redirected.\n",
           output);
@@ -55,7 +58,8 @@ int main(int argc, char **argv)
         return EXIT_SUCCESS;
     }
 
-    bool dump = false;
+    bool dump = false, no_config = false, private_mode = false;
+    const char *config_path = NULL;
     const char *argument = NULL;
     const char *query = NULL;
     const char *search_template = NULL;
@@ -63,6 +67,12 @@ int main(int argc, char **argv)
         const char *option = argv[index];
         if (!dump && (strcmp(option, "--dump") == 0 || strcmp(option, "-d") == 0)) {
             dump = true;
+        } else if (!private_mode && strcmp(option, "--private") == 0) {
+            private_mode = true;
+        } else if (!no_config && !config_path && strcmp(option, "--no-config") == 0) {
+            no_config = true;
+        } else if (!config_path && !no_config && strcmp(option, "--config") == 0 && index + 1 < argc) {
+            config_path = argv[++index];
         } else if (!search_template && strcmp(option, "--search-url") == 0 && index + 1 < argc) {
             search_template = argv[++index];
         } else if (!argument && !query && strcmp(option, "--search") == 0 && index + 1 < argc) {
@@ -86,25 +96,47 @@ int main(int argc, char **argv)
     }
     xmlInitParser();
 
-    struct search_provider provider = search_default;
+    struct browser_profile profile;
+    struct search_provider validation = search_default;
     const char *error = NULL;
     char *url = NULL;
-    if (search_template && !search_set_provider(&provider, search_template)) {
+    if (search_template && !search_set_provider(&validation, search_template)) {
         error = "invalid search URL template";
+    } else if (!profile_init(&profile, config_path, no_config, private_mode, search_template)) {
+        error = "invalid configuration path";
     } else if (query) {
-        search_url(&provider, query, &url, &error);
+        search_url(&profile.provider, query, &url, &error);
     } else if (argument) {
-        enum url_status status = url_from_argument(argument, &url);
-        if (status != URL_OK) {
-            error = status == URL_INVALID ? "invalid HTTP or HTTPS URL" : "unable to allocate URL";
+        if (internal_route(argument) && strlen(argument) <= URL_MAX_LENGTH) {
+            url = copy_string(argument);
+            if (!url) {
+                error = "unable to allocate URL";
+            }
+        } else {
+            enum url_status status = url_from_argument(argument, &url);
+            if (status != URL_OK) {
+                error = status == URL_INVALID ? "invalid HTTP or HTTPS URL" : "unable to allocate URL";
+            }
         }
     }
 
     bool success = false;
     if (error) {
         diagnostic(error);
+    } else if (interactive) {
+        success = tui_run(url, &profile);
+    } else if (internal_route(url)) {
+        struct local_view local = {0};
+        struct browser_page *page = internal_build(url, &profile, &local, 0, 0);
+        if (page) {
+            success = fwrite(page->document.text, 1, page->document.length, stdout) ==
+                      page->document.length;
+        } else {
+            diagnostic("unable to build local page");
+        }
+        page_free(page);
     } else {
-        success = interactive ? tui_run(url, &provider) : dump_url(url);
+        success = dump_url(url);
     }
     if (fflush(stdout) == EOF && success) {
         diagnostic("unable to write output");

@@ -27,6 +27,7 @@ enum http_result http_update(struct http_request *request, struct http_response 
 bool http_wait_spec(struct http_request *request, fd_set *read, fd_set *write, fd_set *except,
                     int *nfds, struct timespec *timeout);
 void http_request_free(struct http_request *request);
+void http_configure_limits(long connect, long request, long redirects);
 void http_response_free(struct http_response *response);
 
 #endif

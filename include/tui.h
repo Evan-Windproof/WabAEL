@@ -1,8 +1,8 @@
 #ifndef WABAEL_TUI_H
 #define WABAEL_TUI_H
 
-#include "search.h"
+#include "profile.h"
 
-bool tui_run(const char *url, const struct search_provider *provider);
+bool tui_run(const char *url, struct browser_profile *profile);
 
 #endif

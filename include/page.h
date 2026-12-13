@@ -2,12 +2,14 @@
 #define WABAEL_PAGE_H
 
 #include "http.h"
+#include "internal.h"
 #include "render.h"
 
 struct browser_page {
     struct rendered_page document;
     char *url;
     long status;
+    enum internal_page source;
     bool https;
 };
 
