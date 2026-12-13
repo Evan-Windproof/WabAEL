@@ -1,0 +1,98 @@
+name: Linux Compatibility
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    name: ${{ matrix.distro }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: Arch Linux
+            image: archlinux:latest
+            install: >-
+              pacman -Syu --noconfirm
+              base-devel git pkgconf curl libxml2
+              ncurses python openssl ca-certificates
+
+          - distro: Debian 13
+            image: debian:13
+            install: >-
+              apt-get update &&
+              apt-get install -y
+              build-essential git pkg-config
+              libcurl4-openssl-dev libxml2-dev
+              libncurses-dev python3 openssl ca-certificates
+
+          - distro: Ubuntu 24.04 LTS
+            image: ubuntu:24.04
+            install: >-
+              apt-get update &&
+              apt-get install -y
+              build-essential git pkg-config
+              libcurl4-openssl-dev libxml2-dev
+              libncurses-dev python3 openssl ca-certificates
+
+          - distro: Fedora 43
+            image: fedora:43
+            install: >-
+              dnf install -y
+              gcc make git pkgconf-pkg-config
+              libcurl-devel libxml2-devel
+              ncurses-devel python3 openssl
+              ca-certificates tar gzip
+
+          - distro: openSUSE Tumbleweed
+            image: opensuse/tumbleweed:latest
+            install: >-
+              zypper --non-interactive install
+              gcc make git pkg-config
+              libcurl-devel libxml2-devel
+              ncurses-devel python3 openssl
+              ca-certificates tar gzip
+
+    container:
+      image: ${{ matrix.image }}
+
+    env:
+      TERM: xterm-256color
+
+    steps:
+      - name: Install dependencies
+        run: ${{ matrix.install }}
+
+      - name: Checkout source
+        uses: actions/checkout@v6
+
+      - name: Build WabAEL
+        run: |
+          make clean
+          make
+
+      - name: Run tests
+        run: make test
+
+      - name: Verify binary
+        run: |
+          ./build/wabael --version
+          ldd build/wabael
+
+      - name: Test installation
+        run: |
+          pkgdir=$(mktemp -d)
+          make DESTDIR="$pkgdir" PREFIX=/usr install
+          "$pkgdir/usr/bin/wabael" --version
+          make DESTDIR="$pkgdir" PREFIX=/usr uninstall
+          test ! -e "$pkgdir/usr/bin/wabael"
+          test ! -e "$pkgdir/usr/share/man/man1/wabael.1"
