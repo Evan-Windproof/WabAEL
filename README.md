@@ -1,6 +1,6 @@
 # WabAEL
 
-**Version: 1.0.0**
+**Version: 1.0.1**
 
 **WabAEL — The Web, in its purest form.**
 

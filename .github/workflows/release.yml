@@ -1,0 +1,145 @@
+name: Build Linux Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.distro }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: Arch Linux
+            image: archlinux:latest
+            install: >-
+              pacman -Syu --noconfirm
+              base-devel git pkgconf curl libxml2
+              ncurses python openssl ca-certificates
+
+          - distro: Debian 13
+            image: debian:13
+            install: >-
+              apt-get update &&
+              apt-get install -y
+              build-essential git pkg-config
+              libcurl4-openssl-dev libxml2-dev
+              libncurses-dev python3 openssl ca-certificates
+
+          - distro: Ubuntu 24.04 LTS
+            image: ubuntu:24.04
+            install: >-
+              apt-get update &&
+              apt-get install -y
+              build-essential git pkg-config
+              libcurl4-openssl-dev libxml2-dev
+              libncurses-dev python3 openssl ca-certificates
+
+          - distro: Fedora 43
+            image: fedora:43
+            install: >-
+              dnf install -y
+              gcc make git pkgconf-pkg-config
+              libcurl-devel libxml2-devel
+              glibc-gconv-extra
+              ncurses-devel python3 openssl
+              ca-certificates tar gzip
+
+          - distro: openSUSE Tumbleweed
+            image: opensuse/tumbleweed:latest
+            install: >-
+              zypper --non-interactive install
+              gcc make git pkg-config
+              libcurl-devel libxml2-devel
+              glibc-gconv-modules-extra
+              ncurses-devel python3 openssl
+              ca-certificates tar gzip
+
+    container:
+      image: ${{ matrix.image }}
+
+    env:
+      TERM: xterm-256color
+
+    steps:
+      - name: Install dependencies
+        run: ${{ matrix.install }}
+
+      - name: Checkout source
+        uses: actions/checkout@v6
+
+      - name: Build and test
+        run: |
+          make clean
+          make
+          make test
+
+      - name: Package binary
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          distro=$(echo "${{ matrix.distro }}" | tr '[:upper:]' '[:lower:]' | tr ' ' '-')
+          name="wabael-${version}-${distro}-x86_64"
+
+          test "$(uname -m)" = "x86_64"
+          ./build/wabael --version | grep -Fx "WabAEL $version"
+
+          mkdir -p "dist/$name"
+          cp build/wabael README.md LICENSE docs/wabael.1 "dist/$name/"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.distro }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create source archive
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          git archive --format=tar.gz \
+            --prefix="wabael-$version/" \
+            -o "dist/wabael-$version-source.tar.gz" HEAD
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/*.tar.gz dist/SHA256SUMS \
+            --verify-tag \
+            --draft \
+            --title "WabAEL $GITHUB_REF_NAME" \
+            --generate-notes

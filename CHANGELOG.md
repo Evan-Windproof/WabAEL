@@ -2,6 +2,26 @@
 
 All notable changes to WabAEL are documented in this file.
 
+## [1.0.1] - Linux Compatibility Update
+
+### Fixed
+
+- Fixed fragment-only URL resolution with older libcurl versions.
+- Improved connection-error test portability.
+- Restored Shift_JIS HTML decoding on minimal Fedora and openSUSE environments by documenting and installing the required character conversion modules.
+
+### Compatibility
+
+Successfully built and tested on:
+
+- Arch Linux
+- Debian 13
+- Ubuntu 24.04 LTS
+- Fedora 43
+- openSUSE Tumbleweed
+
+No additional linked libraries or major features were introduced.
+
 ## [1.0.0]
 
 ### First Public Release
