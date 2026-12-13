@@ -181,14 +181,20 @@ limit, certificate validation, and redirect limits.
 
 ## Development Status
 
-Phase 4 is version `0.4.0-dev`. Debian 13 passed release and sanitizer
-builds, CLI and PTY suites, and local search, tab and cache tests. A live
-GitHub HTTPS session loaded successfully. Example Domain, evanwindproof.top,
-ArchWiki, kernel.org, and Wikipedia returned receive errors from this
-environment. The proxy rejected DuckDuckGo Lite and the official HTML
-search endpoint with CONNECT 403. Search and result navigation were
-verified against local fixtures. Live DuckDuckGo results and Arch Linux
-hardware validation are pending.
+Version `0.4.1-dev` fixes oversized bracketed paste. UTF-8 characters
+may span terminal reads, and pastes are truncated at a character boundary.
+The address limit remains 16 KiB. The compatibility regression was
+reproduced on Debian 13 and in an Arch Linux container by forcing a
+short PTY write or splitting a UTF-8 character across reads. The stock
+test passed in both environments before fault injection. The fix was
+verified with normal and sanitizer builds in both environments. The
+original physical Arch Linux machine was outside this verification.
+
+Phase 4 network testing reached GitHub over HTTPS. Example Domain,
+evanwindproof.top, ArchWiki, kernel.org, and Wikipedia returned receive
+errors in the test environment. The proxy rejected DuckDuckGo Lite
+and the official HTML endpoint with CONNECT 403. Local fixtures
+verified search and result navigation.
 
 See [Architecture](docs/ARCHITECTURE.md) for the data flow and ownership rules.
 

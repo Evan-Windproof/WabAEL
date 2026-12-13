@@ -15,6 +15,7 @@ import termios
 import time
 import unicodedata
 import unittest
+from unittest.mock import patch
 
 from test_cli import BINARY, ENVIRONMENT, start_server
 
@@ -172,12 +173,17 @@ class Screen:
 class Session:
     def __init__(self, master, slave, process, rows, columns):
         self.master, self.slave, self.process = master, slave, process
+        os.set_blocking(master, False)
         self.screen = Screen(rows, columns)
 
     def drain(self, timeout=0.02):
         if select.select([self.master], [], [], timeout)[0]:
-            self.screen.feed(os.read(self.master, 65536))
-            return True
+            try:
+                data = os.read(self.master, 65536)
+            except BlockingIOError:
+                return False
+            self.screen.feed(data)
+            return bool(data)
         return False
 
     def wait_screen(self, predicate):
@@ -194,7 +200,20 @@ class Session:
         raise AssertionError(f"Unexpected screen:\n{self.screen.text()}")
 
     def key(self, key):
-        os.write(self.master, key)
+        remaining = memoryview(key)
+        deadline = time.monotonic() + 5
+        while remaining:
+            timeout = max(0, deadline - time.monotonic())
+            if not timeout:
+                raise AssertionError(f"PTY input stalled with {len(remaining)} bytes left")
+            readable, writable, _ = select.select([self.master], [self.master], [], timeout)
+            if readable:
+                self.drain(0)
+            if writable:
+                try:
+                    remaining = remaining[os.write(self.master, remaining):]
+                except BlockingIOError:
+                    continue
 
     def resize(self, rows, columns):
         self.screen.resize(rows, columns)
@@ -270,7 +289,7 @@ class TuiTests(unittest.TestCase):
             self.assertEqual(ui.screen.styles("[1]"), {(37, False)})
             self.assertEqual(ui.screen.styles("linked words"), {(36, False)})
             self.assertEqual(ui.screen.styles("multiple lines"), {(36, False)})
-            self.assertEqual(ui.screen.styles("0.4.0-dev"), {(37, False)})
+            self.assertEqual(ui.screen.styles("0.4.1-dev"), {(37, False)})
             self.assertIn("cafe\u0301", ui.screen.text())
 
             ui.key(b"\x1bOA")  # Up at the top
@@ -743,8 +762,25 @@ class TuiTests(unittest.TestCase):
             ui.wait_text("Tab limit reached")
             self.assertIn("[16 Home]", ui.screen.text())
             ui.key(b"\x0c")
-            ui.paste("中" * 5800 + "hidden tail")
+            ui.wait_text("Enter Confirm")
+            write = os.write
+            split = False
+
+            def short_write(fd, data):
+                nonlocal split
+                if not split and fd == ui.master and len(data) > 16000:
+                    # Send the opener and the first byte of 中 separately.
+                    count = write(fd, data[:7])
+                    split = True
+                    time.sleep(0.10)
+                    return count
+                return write(fd, data)
+
+            with patch("os.write", side_effect=short_write):
+                ui.paste("中" * 5800 + "hidden tail")
+            self.assertTrue(split)
             ui.wait_screen(lambda scr: "中" in scr.line(1))
+            self.assertRegex(ui.screen.line(1), r"^URL: (?:中 *)+$")
             self.assertNotIn("hidden tail", ui.screen.line(1))
             self.assertNotIn("�", ui.screen.line(1))
             ui.key(b"\x1bq")

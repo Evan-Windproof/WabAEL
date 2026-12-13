@@ -73,6 +73,31 @@ static void input_checks(void)
     assert(utf8_valid((const unsigned char *)input.text, input.length));
 }
 
+static void paste_checks(void)
+{
+    struct text_input input;
+    struct paste_input paste = {0};
+    input_set(&input, "");
+    input_paste_byte(&input, &paste, 0xe4, 4);
+    input_paste_byte(&input, &paste, 0xb8, 4);
+    assert(input.length == 0);
+    input_paste_byte(&input, &paste, 0xad, 4);
+    assert(!strcmp(input.text, "中"));
+    input_paste_byte(&input, &paste, 0xe4, 4);
+    input_paste_byte(&input, &paste, 0xb8, 4);
+    input_paste_byte(&input, &paste, 0xad, 4);
+    input_paste_byte(&input, &paste, 'x', 4);
+    assert(paste.full && !strcmp(input.text, "中"));
+
+    paste = (struct paste_input){0};
+    input_set(&input, "");
+    const unsigned char data[] = {0xe4, 'a', 0xad, 0x1b, 0xc2, 0x9b, '\t', 'b'};
+    for (size_t index = 0; index < sizeof(data); ++index) {
+        input_paste_byte(&input, &paste, data[index], INPUT_LIMIT);
+    }
+    assert(!strcmp(input.text, "a b"));
+}
+
 static void find_checks(void)
 {
     const char *text = "X Operating SYSTEM development 中文 operating system development 中文";
@@ -122,6 +147,7 @@ int main(void)
     assert(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
     search_checks();
     input_checks();
+    paste_checks();
     find_checks();
     tabs_checks();
     curl_global_cleanup();

@@ -48,17 +48,9 @@ void input_set(struct text_input *input, const char *text)
     input->cursor = input->length;
 }
 
-bool input_insert(struct text_input *input, wchar_t character, size_t limit)
+static bool insert_bytes(struct text_input *input, const void *bytes, size_t length, size_t limit)
 {
-    if (character < 0x20 || (character >= 0x7f && character <= 0x9f) ||
-        wcwidth(character) < 0) {
-        return false;
-    }
-    char bytes[MB_LEN_MAX];
-    mbstate_t state = {0};
-    size_t length = wcrtomb(bytes, character, &state);
-    if (length == (size_t)-1 || limit > INPUT_LIMIT || input->length > limit ||
-        length > limit - input->length) {
+    if (limit > INPUT_LIMIT || input->length > limit || length > limit - input->length) {
         return false;
     }
     memmove(input->text + input->cursor + length, input->text + input->cursor,
@@ -67,6 +59,55 @@ bool input_insert(struct text_input *input, wchar_t character, size_t limit)
     input->cursor += length;
     input->length += length;
     return true;
+}
+
+static bool printable(wchar_t character)
+{
+    return character >= 0x20 && !(character >= 0x7f && character <= 0x9f) &&
+           wcwidth(character) >= 0;
+}
+
+bool input_insert(struct text_input *input, wchar_t character, size_t limit)
+{
+    if (!printable(character)) {
+        return false;
+    }
+    char bytes[MB_LEN_MAX];
+    mbstate_t state = {0};
+    size_t length = wcrtomb(bytes, character, &state);
+    return length != (size_t)-1 && insert_bytes(input, bytes, length, limit);
+}
+
+void input_paste_byte(struct text_input *input, struct paste_input *paste,
+                     unsigned char byte, size_t limit)
+{
+    if (paste->full) {
+        return;
+    }
+    if (!paste->used || (byte & 0xc0) != 0x80) {
+        paste->used = 0;
+        if (byte < 0x80) {
+            paste->expected = 1;
+            if (byte == '\r' || byte == '\n' || byte == '\t') {
+                byte = ' ';
+            }
+        } else if (byte >= 0xc2 && byte <= 0xf4) {
+            paste->expected = byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+        } else {
+            return;
+        }
+    }
+
+    paste->bytes[paste->used++] = byte;
+    if (paste->used == paste->expected) {
+        uint32_t point;
+        size_t length = utf8_decode(paste->bytes, paste->used, &point);
+        paste->used = 0;
+        if (length && printable((wchar_t)point)) {
+            /* Keep a prefix: a shorter character later in the paste cannot fill the remainder. */
+            paste->full = !insert_bytes(input, paste->bytes, length, limit);
+        }
+    }
 }
 
 void input_move(struct text_input *input, bool right)

@@ -43,6 +43,7 @@ struct view {
     bool tab_bar;
     bool find_active;
     bool pasting;
+    struct paste_input paste;
     enum input_mode mode;
     struct text_input editor;
     char number[NUMBER_DIGITS + 1];
@@ -581,15 +582,7 @@ static bool edit_key(struct view *view, struct browser_tab *tab, int key, bool s
 {
     struct text_input *input = &view->editor;
     size_t limit = view->mode == ADDRESS_EDIT ? INPUT_LIMIT : FIND_QUERY_LIMIT;
-    if (view->pasting) {
-        if (!special) {
-            if (key == '\n' || key == '\r' || key == '\t') {
-                key = ' ';
-            }
-            input_insert(input, (wchar_t)key, limit);
-        }
-        return false;
-    } else if (!special && key == 27) {
+    if (!special && key == 27) {
         view->mode = BROWSING;
     } else if ((!special && (key == '\n' || key == '\r')) || (special && key == KEY_ENTER)) {
         accept_editor(view, tab);
@@ -619,13 +612,18 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
     struct navigation *nav = &tab->nav;
     if (key == PASTE_START || key == PASTE_END) {
         view->pasting = key == PASTE_START;
+        view->paste = (struct paste_input){0};
         return key == PASTE_END && (view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT);
+    }
+    if (view->pasting) {
+        if (!special && (view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT)) {
+            size_t limit = view->mode == ADDRESS_EDIT ? INPUT_LIMIT : FIND_QUERY_LIMIT;
+            input_paste_byte(&view->editor, &view->paste, (unsigned char)key, limit);
+        }
+        return false;
     }
     if (view->mode == ADDRESS_EDIT || view->mode == FIND_EDIT) {
         return edit_key(view, tab, key, special);
-    }
-    if (view->pasting) {
-        return false;
     }
 
     bool enter = key == '\n' || key == '\r' || key == KEY_ENTER;
@@ -777,7 +775,15 @@ static bool event_loop(struct browser_tabs *tabs, const sigset_t *wait_mask)
         }
 
         wint_t key;
-        int kind = get_wch(&key);
+        int kind;
+        if (view.pasting) {
+            /* Keep incomplete UTF-8 across nonblocking reads; keypad still recognizes paste end. */
+            int byte = getch();
+            kind = byte == ERR ? ERR : byte >= KEY_MIN ? KEY_CODE_YES : OK;
+            key = byte == ERR ? 0 : (wint_t)byte;
+        } else {
+            kind = get_wch(&key);
+        }
         if (kind != ERR) {
             if (kind == OK && !view.pasting &&
                 (key == 3 || (view.mode != ADDRESS_EDIT && view.mode != FIND_EDIT &&
@@ -788,7 +794,7 @@ static bool event_loop(struct browser_tabs *tabs, const sigset_t *wait_mask)
                 resized = true;
             } else if (kind == KEY_CODE_YES || key <= 0x10ffff) {
                 /* A Unicode code point can have the same value as an ncurses key code. */
-                if (kind == OK && key > 127) {
+                if (kind == OK && key > 127 && !view.pasting) {
                     if (view.mode == ADDRESS_EDIT || view.mode == FIND_EDIT) {
                         redraw = edit_key(&view, tab, (int)key, false);
                     }

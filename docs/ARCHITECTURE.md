@@ -80,9 +80,15 @@ ncurses, raw HTTP bodies, parsed DOMs and allocator overhead.
 The terminal keeps one editor in an explicit browsing, address, find, or
 number mode. Loading is owned by the corresponding tab. Modal editor
 keys never invoke browse actions. The editor uses UTF-8 byte offsets
-and terminal display columns for scrolling. Bracketed paste inserts
-text, normalizes line breaks to spaces, and rejects control keystrokes.
-Navigation starts on Enter and cancellation discards the buffer.
+and terminal display columns for scrolling. In bracketed paste mode,
+ncurses supplies bytes and recognizes the closing marker. The editor
+holds an incomplete UTF-8 character across nonblocking reads, normalizes
+line breaks to spaces, and discards malformed sequences and controls.
+When a complete character would exceed the field limit, the editor
+keeps the accepted prefix and consumes the remainder without inserting
+it. The PTY tests retry short writes so the terminal receives the closing
+marker even for a large paste. Navigation starts on Enter and cancellation
+discards the buffer.
 
 The classifier recognizes explicit HTTP(S) URLs, domains, IPv4 and
 bracketed IPv6 literals, and localhost. An omitted scheme uses HTTPS.

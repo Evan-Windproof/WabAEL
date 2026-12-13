@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdint.h>
 
-#define WABAEL_VERSION "0.4.0-dev"
+#define WABAEL_VERSION "0.4.1-dev"
 
 char *copy_string(const char *value);
 bool text_space(unsigned char byte);

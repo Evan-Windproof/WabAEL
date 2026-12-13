@@ -14,6 +14,15 @@ struct text_input {
     size_t cursor;
 };
 
+struct paste_input {
+    unsigned char bytes[4];
+    size_t used;
+    size_t expected;
+    bool full;
+};
+
+void input_paste_byte(struct text_input *input, struct paste_input *paste,
+                     unsigned char byte, size_t limit);
 void input_set(struct text_input *input, const char *text);
 bool input_insert(struct text_input *input, wchar_t character, size_t limit);
 void input_move(struct text_input *input, bool right);
