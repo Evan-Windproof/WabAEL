@@ -9,6 +9,8 @@
 struct http_response {
     unsigned char *body;
     size_t length;
+    long status;
+    bool https;
     char *url;
     char *content_type;
 };

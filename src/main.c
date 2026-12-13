@@ -1,6 +1,7 @@
 #include "html.h"
 #include "http.h"
 #include "render.h"
+#include "tui.h"
 #include "url.h"
 #include "utils.h"
 
@@ -8,13 +9,15 @@
 #include <libxml/parser.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static void usage(FILE *output)
 {
-    fputs("Usage: wabael <URL>\n"
+    fputs("Usage: wabael [--dump | -d] <URL>\n"
           "       wabael --help | -h\n"
           "       wabael --version | -v\n"
-          "\nFetch an HTTP or HTTPS page and print it as text. URLs without a scheme use HTTPS.\n",
+          "\nRead one HTTP or HTTPS page. URLs without a scheme use HTTPS.\n"
+          "Use --dump to print plain text, as when input or output is redirected.\n",
           output);
 }
 
@@ -30,10 +33,10 @@ static bool media_type_is(const char *header, const char *type)
     return length == strlen(type) && ascii_equal(header, type, length);
 }
 
-static bool display(const struct http_response *response)
+static bool display(FILE *output, struct rendered_page *page, const struct http_response *response)
 {
     if (media_type_is(response->content_type, "text/plain")) {
-        if (!response->length || write_safe_text(stdout, response->body, response->length)) {
+        if (render_plain(output, page, response->body, response->length)) {
             return true;
         }
         fputs("wabael: unable to write output\n", stderr);
@@ -48,7 +51,7 @@ static bool display(const struct http_response *response)
             fputs("wabael: unable to parse HTML document\n", stderr);
             return false;
         }
-        bool rendered = render_html(stdout, &document, response->url);
+        bool rendered = render_html(output, page, &document, response->url);
         html_document_free(&document);
         if (!rendered) {
             fputs("wabael: unable to render HTML document\n", stderr);
@@ -81,7 +84,8 @@ int main(int argc, char **argv)
         puts("WabAEL " WABAEL_VERSION);
         return EXIT_SUCCESS;
     }
-    if (argc != 2 || argv[1][0] == '-') {
+    bool dump = argc == 3 && (strcmp(argv[1], "--dump") == 0 || strcmp(argv[1], "-d") == 0);
+    if ((!dump && argc != 2) || argv[dump ? 2 : 1][0] == '-') {
         usage(stderr);
         return EXIT_FAILURE;
     }
@@ -93,12 +97,22 @@ int main(int argc, char **argv)
     xmlInitParser();
 
     char *url;
-    enum url_status status = url_from_argument(argv[1], &url);
+    enum url_status status = url_from_argument(argv[dump ? 2 : 1], &url);
     bool success = false;
     if (status == URL_OK) {
         struct http_response response;
         if (http_get(url, &response)) {
-            success = display(&response);
+            if (!dump && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
+                struct rendered_page page = {0};
+                if (display(NULL, &page, &response)) {
+                    free(response.body);
+                    response.body = NULL;
+                    success = tui_run(&page, &response);
+                }
+                rendered_page_free(&page);
+            } else {
+                success = display(stdout, NULL, &response);
+            }
             http_response_free(&response);
         }
         curl_free(url);

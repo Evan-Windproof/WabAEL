@@ -21,7 +21,7 @@ LIMIT_BODY = b"x" * MAX_BODY
 LARGE_ZIPPED = compress(LIMIT_BODY + b"x")
 CONTROL_TEXT = (
     "start\x1b[31mred\x1b[0m-\x1b]0;title\x07end"
-    "\x1b]8;;https://example.test\x1b\\!\u009b2J café\r\n"
+    "\x1b]8;;https://example.test\x1b\\!\x1b]52;c;YQ==\x07\u009b2J café\r\n"
 ).encode()
 ENVIRONMENT = {**os.environ, "NO_PROXY": "*", "no_proxy": "*"}
 
@@ -51,6 +51,18 @@ class Handler(BaseHTTPRequestHandler):
             self.fixture("structured.html")
         elif self.path == "/base":
             self.fixture("base.html")
+        elif self.path == "/articles":
+            self.fixture("articles.html")
+        elif self.path == "/interactive":
+            content = (
+                '<h1>Reader heading</h1><p>Ordinary [1] and '
+                '<a href="/plain">linked words with a long label fitting multiple lines</a>'
+                '</p><p>中文 日本語 한국어 cafe\u0301</p>'
+                + ''.join(f'<p>Entry {number:02d} with enough words for wrapping.</p>'
+                          for number in range(1, 13))
+                + '<pre>  code indent\n    deeper</pre>'
+            )
+            self.reply(content.encode(), "text/html; charset=UTF-8", status=201)
         elif self.path == "/malformed":
             self.fixture("malformed.html")
         elif self.path == "/entity":
@@ -160,7 +172,7 @@ class BrowserTests(unittest.TestCase):
         for flag in ("--help", "-h"):
             self.assertIn(b"Usage:", self.success(flag))
         for flag in ("--version", "-v"):
-            self.assertEqual(self.success(flag), b"WabAEL 0.1.0-dev\n")
+            self.assertEqual(self.success(flag), b"WabAEL 0.2.0-dev\n")
         self.assertIn(b"Usage:", self.run_browser().stderr)
         self.failure("--bad", b"Usage:")
 
@@ -182,9 +194,38 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn("redirect body", output)
         self.assertEqual(self.server.requests["/asset"], 0)
         headers = self.server.headers_seen["/pages/deep/index.html"]
-        self.assertEqual(headers["User-Agent"], "WabAEL/0.1.0-dev")
+        self.assertEqual(headers["User-Agent"], "WabAEL/0.2.0-dev")
         self.assertIn("gzip", headers["Accept-Encoding"])
         self.assertIsNone(headers["Cookie"])
+
+    def test_articles_and_containers(self):
+        output = self.success(self.url + "/articles").decode()
+        self.assertIn("Header\n\nNav\n\nLatest articles\n\n", output)
+        self.assertIn("2026-12-12 文章一 [1]\n\n2026-12-08 次の記事 [2]\n\n"
+                      "2026-12-01 Article C [3]", output)
+        self.assertIn("Nested title [4]\n\nNext title [5]", output)
+        self.assertIn("Read plain [1] with one [6] and two [7] here.", output)
+        self.assertIn("Left right\n\nFooter", output)
+        self.assertNotIn("\n\n\n", output)
+
+    def test_explicit_dump_and_pipe(self):
+        url = self.url + "/redirect"
+        normal = self.success(url)
+        for option in ("--dump", "-d"):
+            result = self.run_browser(option, url)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, b"")
+            self.assertEqual(result.stdout, normal)
+        producer = subprocess.Popen([BINARY, url], stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, env=ENVIRONMENT)
+        with producer:
+            result = subprocess.run(["cat"], stdin=producer.stdout, capture_output=True,
+                                    timeout=35, check=True)
+            producer.stdout.close()
+            _, errors = producer.communicate(timeout=35)
+        self.assertEqual(producer.returncode, 0, errors)
+        self.assertEqual(errors, b"")
+        self.assertEqual(result.stdout, normal)
 
     def test_html_base_element(self):
         output = self.success(self.url + "/base").decode()

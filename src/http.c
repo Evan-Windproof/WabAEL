@@ -100,6 +100,7 @@ static bool get_metadata(CURL *curl, struct http_response *response)
         return false;
     }
 
+    response->https = strlen(url) >= 8 && ascii_equal(url, "https://", 8);
     response->url = copy_string(url);
     response->content_type = copy_string(content_type ? content_type : "");
     if (!response->url || !response->content_type) {
@@ -133,6 +134,7 @@ bool http_get(const char *url, struct http_response *response)
     } else if (status < 200 || status >= 300) {
         fprintf(stderr, "wabael: HTTP status %ld\n", status);
     } else {
+        response->status = status;
         success = get_metadata(curl, response);
     }
     curl_easy_cleanup(curl);

@@ -1,45 +1,71 @@
 # WabAEL Architecture
 
-WabAEL processes one request per invocation. The C17 executable uses
-libcurl for transfer and URL handling, and libxml2 for HTML parsing.
+WabAEL processes one page per invocation. The C17 executable uses libcurl
+for transfer and URL handling, libxml2 for HTML parsing, and ncursesw for
+interactive terminal output.
 
 ```text
-CLI argument → URL validation → HTTP(S) GET → response metadata and body
-                                             ├─ HTML → DOM → text renderer
-                                             └─ plain text → terminal filter
+CLI → URL validation → HTTP(S) GET → sanitized text or HTML DOM
+                                         ↓
+                                  semantic rendering
+                                    ├─ stdout in dump mode
+                                    └─ text and style spans → layout → ncursesw
 ```
 
-## Module responsibilities and ownership
+## Modules and ownership
 
-| Module | Responsibility | Ownership |
-| --- | --- | --- |
-| `main.c` | Parse CLI options, initialize and clean up libraries, select output based on the response media type, and set the exit status. | Owns the normalized URL, response, and parsed document for the duration of the request. Standard output and error are borrowed. |
-| `url.c` | Default bare CLI inputs to HTTPS, validate allowed protocols, and resolve document bases and link targets through the libcurl URL API. | Disposes of temporary URL handles and buffers. The caller frees successful URL strings with `curl_free`. |
-| `http.c` | Configure one libcurl easy handle, enforce the request policy, grow the response buffer, and copy response metadata. | Owns the easy handle until transfer completion. On success it transfers the body and metadata to the caller, who releases them through `http_response_free`. |
-| `html.c` | Parse HTML with recovery, choose an encoding, prevent entity loading, and inspect the head for the first usable base URL. | Borrows the body, content type, and final URL for parsing. Owns the temporary parser and transfers the DOM and optional base URL to the caller through `html_document`. |
-| `render.c` | Traverse the DOM, apply formatting rules, and emit numbered links. | Borrows the DOM, base URL, and output stream. Owns an array of references to link nodes and frees the array before returning. The DOM outlives rendering. |
-| `utils.c` | Compare ASCII protocol tokens, validate UTF-8, and filter terminal controls from displayed text. | Operates on borrowed byte spans and has no persistent state. |
+| Module | Responsibility and ownership |
+| --- | --- |
+| `main.c` | Chooses the output mode, handles the CLI and diagnostics, and owns the response and any rendered page. The HTML tree and response body are released before the event loop. |
+| `url.c` | Validates HTTP(S) addresses and resolves bases and links. Successful URL strings belong to the caller and are freed with `curl_free`. |
+| `http.c` | Owns the transfer handle while fetching. Transfers the body, final URL, media type, HTTP code, and effective protocol to the caller on success. |
+| `html.c` | Parses with recovery and prevents external entity access. Owns the temporary parser and returns a DOM and optional base URL. |
+| `render.c` | Walks the DOM and either streams text to stdout or builds a UTF-8 text buffer with sorted, nonoverlapping style spans. Borrows link nodes while rendering and frees the link array before returning. |
+| `layout.c` | Borrows the rendered document, caches byte-offset ranges for visual rows, and computes scroll limits and logical anchors. It has no ncurses dependency. |
+| `tui.c` | Borrows the rendered document and response metadata. Owns the ncurses session and visual layout and frees them on exit. |
+| `theme.c` | Assigns colors and attributes, using the default background or monochrome attributes according to terminal capabilities. |
+| `utils.c` | Provides UTF-8 decoding and filtering for terminal-facing text. |
 
-## Request and rendering boundaries
+## Rendering and safety
 
-libcurl limits protocols on both the initial request and redirects. TLS chain
-and hostname checks use libcurl's TLS backend and the system trust store.
-The write callback enforces the size limit on decoded bytes even for
-compressed responses and responses without a length header. WabAEL makes a
-single navigation and follows HTTP redirects. Links, images, styles, scripts,
-and other resources found while parsing do not initiate transfers.
+libcurl restricts initial and redirected requests to HTTP and HTTPS and
+validates certificates and hostnames. The write callback caps decoded
+response bodies at 8 MiB. Hyperlinks and other subresources never trigger
+additional requests. The HTML parser disables networking, rejects external
+entities, and bounds DOM rendering depth.
 
-The HTML parser runs with network access disabled, and its external entity
-loader rejects both local and remote sources during parsing. Only a single
-HTML parse runs at a time, and the code restores the previous loader once
-parsing completes. Recursive renderer walks have a 128-level limit. Ordinary
-text collapses ASCII whitespace and preserves nonbreaking spaces. Preformatted
-content preserves spacing as supplied by the DOM, with line endings
-normalized for terminal output. The formatter and plain text output share
-a UTF-8-aware filter for control characters, CSI, OSC, and other common
-escape sequences.
+The renderer emits semantic spacing for headings, lists, paragraphs, and
+container elements. Adjacent standalone links with a date or block structure
+inside a block container receive entry boundaries. Plain inline anchors retain
+their surrounding prose. Link metadata comes from anchors with resolvable
+HTTP(S) targets. The saved style ranges mark link text, numbers, and URLs
+even when the terminal wraps those ranges across multiple rows. Literal
+bracketed numbers in the source text receive ordinary text style.
 
-Link numbers follow DOM order. The renderer retains pointers to the source
-nodes and resolves URLs again for the footer, so repeated links sharing a
-long base URL do not each retain a second copy of the resolved string in
-memory.
+A shared control filter strips unsafe C0/C1 characters and ANSI escape
+sequences from output. The full-screen interface uses wide-character
+ncurses APIs for drawing. URL display also runs through the control filter,
+and terminal mode changes originate from ncurses. The interactive buffers
+cap text at 24 MiB, spans at 8 MiB, and the cached visual rows at 16 MiB.
+Dump mode streams the text without creating these buffers.
+
+## Layout and event loop
+
+Layout decodes UTF-8 and uses `wcwidth` in the active character locale to
+compute cell widths. A spacing character and common combining marks share
+a drawing cluster. Tabs expand to eight-column stops. Visual row ranges
+favor word boundaries and CJK character boundaries, and long tokens can
+break at a glyph boundary. Code spans preserve indentation and spaces.
+Reflow updates only byte ranges into the immutable document.
+
+The event loop waits for keyboard input or signals with `pselect`. It
+redraws after a scroll or resize and otherwise stays idle. The first
+visible row's document offset anchors the view. A resize reflows when the
+width changes, maps the anchor to its new row, and clamps the view to the
+last usable top row. Small terminal sizes preserve the anchor until the
+content region can be displayed again. Neither scrolling nor resizing
+fetches or reparses the page.
+
+Quit keys and handled interrupt, termination, and hangup signals release
+the layout, restore the original cursor and terminal modes, and close the
+ncurses session.

@@ -22,7 +22,7 @@ bool ascii_equal(const char *left, const char *right, size_t length)
     return true;
 }
 
-static size_t decode(const unsigned char *bytes, size_t available, uint32_t *point)
+size_t utf8_decode(const unsigned char *bytes, size_t available, uint32_t *point)
 {
     unsigned char first = bytes[0];
     if (first < 0x80) {
@@ -67,7 +67,7 @@ bool utf8_valid(const unsigned char *data, size_t length)
     const unsigned char *end = data + length;
     while (data < end) {
         uint32_t point;
-        size_t size = decode(data, (size_t)(end - data), &point);
+        size_t size = utf8_decode(data, (size_t)(end - data), &point);
         if (!size) {
             return false;
         }
@@ -119,7 +119,7 @@ static const unsigned char *skip_sequence(const unsigned char *input,
                 return input + 2;
             }
             uint32_t ignored;
-            size_t size = decode(input, (size_t)(end - input), &ignored);
+            size_t size = utf8_decode(input, (size_t)(end - input), &ignored);
             input += size ? size : 1;
         }
     }
@@ -131,7 +131,7 @@ size_t safe_character(const unsigned char **input, const unsigned char *end,
 {
     const unsigned char *start = *input;
     uint32_t point;
-    size_t size = decode(start, (size_t)(end - start), &point);
+    size_t size = utf8_decode(start, (size_t)(end - start), &point);
     if (size == 0) {
         point = *start;
         if (point < 0x80 || point > 0x9f) {
@@ -155,8 +155,11 @@ size_t safe_character(const unsigned char **input, const unsigned char *end,
     return size;
 }
 
-bool write_safe_text(FILE *output, const void *data, size_t length)
+bool filter_safe_text(text_writer write, void *context, const void *data, size_t length)
 {
+    if (!length) {
+        return true;
+    }
     const unsigned char *input = data;
     const unsigned char *end = input + length;
     while (input < end) {
@@ -169,16 +172,26 @@ bool write_safe_text(FILE *output, const void *data, size_t length)
             if (input < end && *input == '\n') {
                 ++input;
             }
-            if (fputc('\n', output) == EOF) {
+            if (!write(context, (const unsigned char *)"\n", 1)) {
                 return false;
             }
         } else if (size == 1 && (*character == '\f' || *character == '\v')) {
-            if (fputc(' ', output) == EOF) {
+            if (!write(context, (const unsigned char *)" ", 1)) {
                 return false;
             }
-        } else if (fwrite(character, 1, size, output) != size) {
+        } else if (!write(context, character, size)) {
             return false;
         }
     }
     return true;
+}
+
+static bool write_chunk(void *output, const unsigned char *text, size_t length)
+{
+    return fwrite(text, 1, length, output) == length;
+}
+
+bool write_safe_text(FILE *output, const void *data, size_t length)
+{
+    return filter_safe_text(write_chunk, output, data, length);
 }

@@ -17,8 +17,14 @@ struct row {
     size_t cells;
 };
 
+#define PAGE_TEXT_LIMIT (24u * 1024u * 1024u)
+#define PAGE_SPAN_LIMIT (8u * 1024u * 1024u / sizeof(struct render_span))
+
 struct renderer {
     FILE *output;
+    struct rendered_page *page;
+    unsigned style;
+    size_t text_writes;
     const char *base;
     const xmlNode **links;
     size_t link_count;
@@ -35,9 +41,70 @@ struct renderer {
     bool failed;
 };
 
+static bool append_page(struct rendered_page *page, const unsigned char *text,
+                        size_t length, unsigned style)
+{
+    if (length > PAGE_TEXT_LIMIT - page->length) {
+        return false;
+    }
+    size_t end = page->length + length;
+    if (end > page->text_capacity) {
+        size_t capacity = page->text_capacity ? page->text_capacity : 4096;
+        while (capacity < end) {
+            capacity *= 2;
+        }
+        if (capacity > PAGE_TEXT_LIMIT) {
+            capacity = PAGE_TEXT_LIMIT;
+        }
+        unsigned char *buffer = realloc(page->text, capacity);
+        if (!buffer) {
+            return false;
+        }
+        page->text = buffer;
+        page->text_capacity = capacity;
+    }
+
+    if (style != RENDER_NORMAL) {
+        struct render_span *last = page->span_count ? &page->spans[page->span_count - 1] : NULL;
+        if (last && last->end == page->length && last->style == style) {
+            last->end = (uint32_t)end;
+        } else {
+            if (page->span_count == page->span_capacity) {
+                if (page->span_capacity >= PAGE_SPAN_LIMIT) {
+                    return false;
+                }
+                size_t capacity = page->span_capacity ? page->span_capacity * 2 : 64;
+                if (capacity > PAGE_SPAN_LIMIT) {
+                    capacity = PAGE_SPAN_LIMIT;
+                }
+                struct render_span *spans = realloc(page->spans, capacity * sizeof(*spans));
+                if (!spans) {
+                    return false;
+                }
+                page->spans = spans;
+                page->span_capacity = capacity;
+            }
+            page->spans[page->span_count++] = (struct render_span){
+                (uint32_t)page->length, (uint32_t)end, style
+            };
+        }
+    }
+
+    memcpy(page->text + page->length, text, length);
+    page->length = end;
+    return true;
+}
+
+static bool emit_chunk(void *context, const unsigned char *data, size_t length)
+{
+    struct renderer *render = context;
+    return render->output ? fwrite(data, 1, length, render->output) == length
+                          : append_page(render->page, data, length, render->style);
+}
+
 static void emit(struct renderer *render, const void *data, size_t length)
 {
-    if (!render->failed && fwrite(data, 1, length, render->output) != length) {
+    if (!render->failed && !emit_chunk(render, data, length)) {
         render->failed = true;
     }
 }
@@ -82,6 +149,7 @@ static void put(struct renderer *render, const void *data, size_t length)
     render->space = false;
     render->written = true;
     render->item_marker = false;
+    ++render->text_writes;
     emit(render, data, length);
 }
 
@@ -173,34 +241,39 @@ static enum url_status link_url(const struct renderer *render, const xmlNode *no
     return status;
 }
 
-static void number_link(struct renderer *render, const xmlNode *node)
+static bool remember_link(struct renderer *render, const xmlNode *node)
 {
     char *resolved = NULL;
     enum url_status status = link_url(render, node, &resolved);
     if (status != URL_OK) {
         render->failed = status == URL_NO_MEMORY;
-        return;
+        return false;
     }
     curl_free(resolved);
 
     if (render->link_count == render->link_capacity) {
         if (render->link_capacity > SIZE_MAX / sizeof(*render->links) / 2) {
             render->failed = true;
-            return;
+            return false;
         }
         size_t capacity = render->link_capacity ? render->link_capacity * 2 : 16;
         const xmlNode **links = realloc(render->links, capacity * sizeof(*links));
         if (!links) {
             render->failed = true;
-            return;
+            return false;
         }
         render->links = links;
         render->link_capacity = capacity;
     }
     render->links[render->link_count++] = node;
+    return true;
+}
+
+static void link_marker(struct renderer *render, size_t number)
+{
 
     char marker[32];
-    snprintf(marker, sizeof(marker), "[%zu]", render->link_count);
+    snprintf(marker, sizeof(marker), "[%zu]", number);
     render->space = true;
     literal(render, marker);
 }
@@ -301,6 +374,54 @@ static void render_cell(struct renderer *render, const xmlNode *node, unsigned d
     render->in_cell = enclosing_cell;
 }
 
+static const char *const headings[] = {"h1", "h2", "h3", "h4", "h5", "h6", NULL};
+static const char *const containers[] = {
+    "div", "main", "article", "section", "nav", "header", "footer", "aside", NULL
+};
+
+static bool anchor_card(const xmlNode *node)
+{
+    if (!node || !html_is(node, "a") || !xmlHasProp(node, BAD_CAST "href")) {
+        return false;
+    }
+    for (const xmlNode *child = node->children; child; child = child->next) {
+        if (html_is(child, "time") || html_is(child, "p") ||
+            has_tag(child, headings) || has_tag(child, containers)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static const xmlNode *adjacent_content(const xmlNode *node, bool forward)
+{
+    node = forward ? node->next : node->prev;
+    for (; node; node = forward ? node->next : node->prev) {
+        if (node->type == XML_COMMENT_NODE) {
+            continue;
+        }
+        if (node->type == XML_TEXT_NODE && node->content) {
+            const xmlChar *text = node->content;
+            while (text_space(*text)) {
+                ++text;
+            }
+            if (!*text) {
+                continue;
+            }
+        }
+        break;
+    }
+    return node;
+}
+
+/* Consecutive dated or block-structured links in a container act as entries.
+ * Plain anchors, including adjacent links inside prose, stay inline. */
+static bool card_link(const xmlNode *node)
+{
+    return node->parent && has_tag(node->parent, containers) && anchor_card(node) &&
+           (anchor_card(adjacent_content(node, false)) || anchor_card(adjacent_content(node, true)));
+}
+
 static void render_element(struct renderer *render, const xmlNode *node, unsigned depth, bool preserve)
 {
     static const char *const ignored[] = {
@@ -308,8 +429,8 @@ static void render_element(struct renderer *render, const xmlNode *node, unsigne
         "audio", "object", "embed", "template", NULL
     };
     static const char *const blocks[] = {
-        "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "main", "article",
-        "section", "pre", "table", "blockquote", NULL
+        "p", "pre", "table", "blockquote", "address", "figure", "figcaption",
+        "details", "summary", "dl", "dt", "dd", NULL
     };
 
     if (has_tag(node, ignored)) {
@@ -341,7 +462,10 @@ static void render_element(struct renderer *render, const xmlNode *node, unsigne
     } else if (html_is(node, "th") || html_is(node, "td")) {
         render_cell(render, node, depth, preserve);
     } else {
-        bool block = has_tag(node, blocks);
+        bool heading = has_tag(node, headings);
+        bool anchor = html_is(node, "a");
+        bool block = heading || has_tag(node, containers) || has_tag(node, blocks) ||
+                     (anchor && card_link(node));
         bool quote = html_is(node, "blockquote");
         if (block && !render->item_marker) {
             separate(render, 2);
@@ -349,16 +473,37 @@ static void render_element(struct renderer *render, const xmlNode *node, unsigne
         if (quote) {
             render->indent += 2;
         }
-        walk(render, node->children, depth + 1,
-             preserve || html_is(node, "pre") || html_is(node, "code"));
+        unsigned previous_style = render->style;
+        bool code = html_is(node, "pre") || html_is(node, "code");
+        bool linked = anchor && remember_link(render, node);
+        size_t number = render->link_count;
+        if (heading) {
+            render->style |= RENDER_HEADING;
+        }
+        if (code) {
+            render->style |= RENDER_CODE;
+        }
+        if (linked) {
+            render->style |= RENDER_LINK;
+        }
+        size_t before = render->text_writes;
+        walk(render, node->children, depth + 1, preserve || code);
+        if (linked && !render->failed) {
+            unsigned pending = render->separation;
+            if (render->text_writes != before && !render->breaks) {
+                render->separation = 0;
+            }
+            link_marker(render, number);
+            if (pending) {
+                separate(render, pending);
+            }
+        }
+        render->style = previous_style;
         if (quote) {
             render->indent -= 2;
         }
         if (block) {
             separate(render, 2);
-        }
-        if (!render->failed && html_is(node, "a")) {
-            number_link(render, node);
         }
     }
 }
@@ -383,7 +528,9 @@ static void write_links(struct renderer *render)
         return;
     }
     separate(render, 2);
+    render->style = RENDER_HEADING;
     literal(render, "Links:");
+    render->style = RENDER_LINK;
     for (size_t index = 0; index < render->link_count && !render->failed; ++index) {
         char *url = NULL;
         if (link_url(render, render->links[index], &url) != URL_OK) {
@@ -394,12 +541,13 @@ static void write_links(struct renderer *render)
         char marker[32];
         snprintf(marker, sizeof(marker), "[%zu] ", index + 1);
         literal(render, marker);
-        render->failed = render->failed || !write_safe_text(render->output, url, strlen(url));
+        render->failed = render->failed || !filter_safe_text(emit_chunk, render, url, strlen(url));
         curl_free(url);
     }
 }
 
-bool render_html(FILE *output, const struct html_document *document, const char *final_url)
+bool render_html(FILE *output, struct rendered_page *page,
+                 const struct html_document *document, const char *final_url)
 {
     if (!document->tree) {
         return true;
@@ -411,11 +559,14 @@ bool render_html(FILE *output, const struct html_document *document, const char 
 
     struct renderer render = {
         .output = output,
+        .page = page,
         .base = document->base_url ? document->base_url : final_url
     };
     const xmlNode *title = document_title(root);
     if (title) {
+        render.style = RENDER_HEADING;
         walk(&render, title->children, 0, false);
+        render.style = RENDER_NORMAL;
         separate(&render, 2);
     }
     walk(&render, root, 0, false);
@@ -425,4 +576,17 @@ bool render_html(FILE *output, const struct html_document *document, const char 
     }
     free(render.links);
     return !render.failed;
+}
+
+bool render_plain(FILE *output, struct rendered_page *page, const void *data, size_t length)
+{
+    struct renderer render = {.output = output, .page = page};
+    return filter_safe_text(emit_chunk, &render, data, length);
+}
+
+void rendered_page_free(struct rendered_page *page)
+{
+    free(page->text);
+    free(page->spans);
+    *page = (struct rendered_page){0};
 }
