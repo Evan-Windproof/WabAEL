@@ -1,0 +1,52 @@
+name: Browser checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['debian:13', 'archlinux:base-devel']
+        compiler: [gcc, clang]
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Install test dependencies
+        shell: bash
+        run: |
+          set -eu
+          if command -v apt-get >/dev/null; then
+            apt-get update
+            apt-get install -y --no-install-recommends build-essential clang git ca-certificates pkg-config libcurl4-openssl-dev libxml2-dev libncurses-dev ncurses-term python3 openssl
+          else
+            pacman -Syu --noconfirm --needed clang git curl libxml2 ncurses python openssl
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and run local and PTY tests
+        env:
+          CC: ${{ matrix.compiler }}
+        run: make -j2 test
+      - name: Verify staged install
+        run: |
+          stage=$(mktemp -d)
+          make DESTDIR="$stage" install
+          "$stage/usr/local/bin/wabael" --version
+          make DESTDIR="$stage" uninstall
+          test ! -e "$stage/usr/local/bin/wabael"
+      - name: Analyze, sanitize and sample generated workflows
+        if: matrix.compiler == 'gcc'
+        run: |
+          make analyze
+          make -j2 sanitize
+          make fuzz-smoke
