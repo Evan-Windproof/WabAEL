@@ -11,7 +11,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import unittest
 
 BINARY = Path(sys.argv.pop(1)).resolve()
@@ -45,6 +45,8 @@ class Handler(BaseHTTPRequestHandler):
                 b"redirect body", "text/plain", status=302, Location=target,
                 **{"Set-Cookie": "session=fixture; Path=/"},
             )
+        elif self.path.startswith("/nav/"):
+            self.navigation_fixture()
         elif self.path == "/file-redirect":
             self.reply(b"", "text/plain", status=302, Location="file:///etc/hostname")
         elif self.path == "/pages/deep/index.html":
@@ -109,6 +111,56 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.reply(b"Should not appear on stdout", "text/plain", status=404)
 
+    def navigation_fixture(self):
+        if self.path == "/nav/start":
+            self.reply(b"", "text/plain", status=302, Location="/nav/site/a")
+        elif self.path == "/nav/site/a":
+            self.fixture("navigation.html")
+        elif self.path == "/nav/site/a?mode=query":
+            self.reply(b"<h1>Query destination</h1>", "text/html")
+        elif self.path == "/nav/target/b":
+            content = (
+                '<h1>Page B</h1><p><a href="c">To Page C</a> '
+                '<a href="/nav/site/d">To Page D</a></p>'
+                + ''.join(f'<p>B reading position {number:02d}</p>' for number in range(20))
+            )
+            self.reply(content.encode(), "text/html")
+        elif self.path == "/nav/target/c":
+            count = self.server.requests[self.path]
+            self.reply(f"<h1>Page C</h1><p>C visit {count}</p>".encode(), "text/html")
+        elif self.path.startswith("/nav/site/d"):
+            self.reply(b"<h1>Page D</h1>", "text/html")
+        elif self.path == "/nav/status500":
+            self.reply(b"<h1>Failed destination</h1>", "text/html", status=500)
+        elif self.path == "/nav/slow":
+            self.server.slow_started.set()
+            self.connection.settimeout(5)
+            try:
+                if not self.connection.recv(1):
+                    self.server.cancel_seen.set()
+            except TimeoutError:
+                pass
+        elif self.path.startswith("/nav/chain/"):
+            page = int(self.path.rsplit("/", 1)[1])
+            self.reply(
+                f'<h1>Chain page {page:02}</h1><a href="{page + 1}">Next page</a>'.encode(),
+                "text/html",
+            )
+        elif self.path == "/nav/base":
+            self.reply(b'<html><head><base href="/nav/target/"></head>'
+                       b'<body><h1>Base page</h1><a href="b">Base link</a></body></html>',
+                       "text/html")
+        elif self.path == "/nav/forms":
+            content = (
+                f'<h1>URL forms</h1><p><a href="//127.0.0.1:{self.server.server_port}'
+                '/nav/site/d?via=protocol">Protocol relative</a> '
+                f'<a href="http://127.0.0.1:{self.server.server_port}/nav/site/d?via=absolute">'
+                'HTTP absolute</a></p>'
+            )
+            self.reply(content.encode(), "text/html")
+        else:
+            self.reply(b"Failed destination", "text/plain", status=404)
+
     def fixture(self, filename):
         self.reply((FIXTURES / filename).read_bytes(), "text/html")
 
@@ -131,6 +183,8 @@ def start_server(test_case, tls_context=None):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.requests = Counter()
     server.headers_seen = {}
+    server.slow_started = Event()
+    server.cancel_seen = Event()
     if tls_context is not None:
         server.socket = tls_context.wrap_socket(server.socket, server_side=True)
     thread = Thread(target=server.serve_forever, daemon=True)
@@ -172,7 +226,7 @@ class BrowserTests(unittest.TestCase):
         for flag in ("--help", "-h"):
             self.assertIn(b"Usage:", self.success(flag))
         for flag in ("--version", "-v"):
-            self.assertEqual(self.success(flag), b"WabAEL 0.2.0-dev\n")
+            self.assertEqual(self.success(flag), b"WabAEL 0.3.0-dev\n")
         self.assertIn(b"Usage:", self.run_browser().stderr)
         self.failure("--bad", b"Usage:")
 
@@ -194,7 +248,7 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn("redirect body", output)
         self.assertEqual(self.server.requests["/asset"], 0)
         headers = self.server.headers_seen["/pages/deep/index.html"]
-        self.assertEqual(headers["User-Agent"], "WabAEL/0.2.0-dev")
+        self.assertEqual(headers["User-Agent"], "WabAEL/0.3.0-dev")
         self.assertIn("gzip", headers["Accept-Encoding"])
         self.assertIsNone(headers["Cookie"])
 
@@ -226,6 +280,17 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(producer.returncode, 0, errors)
         self.assertEqual(errors, b"")
         self.assertEqual(result.stdout, normal)
+
+    def test_navigation_fixture_dumps_only_supported_targets(self):
+        result = self.run_browser("--dump", self.url + "/nav/start")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = result.stdout.decode()
+        self.assertIn("Unsupported file Unsupported script Unsupported FTP Unsupported data", output)
+        self.assertIn(f"[14] {self.url}/file-redirect", output)
+        self.assertNotIn("javascript:", output)
+        self.assertNotIn("file://", output)
+        self.assertNotIn("data:", output)
+        self.assertNotIn("ftp://", output)
 
     def test_html_base_element(self):
         output = self.success(self.url + "/base").decode()

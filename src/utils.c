@@ -1,5 +1,18 @@
 #include "utils.h"
 
+#include <stdlib.h>
+#include <string.h>
+
+char *copy_string(const char *value)
+{
+    size_t length = strlen(value) + 1;
+    char *copy = malloc(length);
+    if (copy) {
+        memcpy(copy, value, length);
+    }
+    return copy;
+}
+
 #include <stdint.h>
 
 bool text_space(unsigned char byte)

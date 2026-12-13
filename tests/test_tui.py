@@ -36,6 +36,7 @@ class Screen:
         self.top, self.bottom = 0, rows - 1
         self.foreground = None
         self.underline = False
+        self.reverse = False
 
     def feed(self, data):
         self.pending += self.decoder.decode(data)
@@ -72,10 +73,10 @@ class Screen:
             elif char >= " ":
                 if unicodedata.combining(char):
                     key = (self.row, max(0, self.column - 1))
-                    old, color, underline = self.cells.get(key, (" ", None, False))
-                    self.cells[key] = (old + char, color, underline)
+                    old, color, underline, reverse = self.cells.get(key, (" ", None, False, False))
+                    self.cells[key] = (old + char, color, underline, reverse)
                 else:
-                    self.cells[(self.row, self.column)] = (char, self.foreground, self.underline)
+                    self.cells[(self.row, self.column)] = (char, self.foreground, self.underline, self.reverse)
                     self.column += 2 if unicodedata.east_asian_width(char) in "WF" else 1
             position += 1
         self.pending = self.pending[position:]
@@ -128,6 +129,11 @@ class Screen:
                 if value == 0:
                     self.foreground = None
                     self.underline = False
+                    self.reverse = False
+                elif value == 7:
+                    self.reverse = True
+                elif value == 27:
+                    self.reverse = False
                 elif value == 4:
                     self.underline = True
                 elif value == 24:
@@ -144,14 +150,23 @@ class Screen:
     def text(self):
         return "\n".join(self.line(row) for row in range(self.rows))
 
-    def styles(self, word):
+    def word_cells(self, word):
         for row in range(self.rows):
             for column in range(self.columns):
-                cells = [self.cells.get((row, col), (" ", None, False))
+                cells = [self.cells.get((row, col), (" ", None, False, False))
                          for col in range(column, min(self.columns, column + len(word)))]
                 if "".join(cell[0] for cell in cells) == word:
-                    return {(color, underline) for _, color, underline in cells}
+                    return cells
         raise AssertionError(f"{word!r} missing from screen:\n{self.text()}")
+
+    def styles(self, word):
+        return {(cell[1], cell[2]) for cell in self.word_cells(word)}
+
+    def selected(self, word):
+        try:
+            return all(cell[3] for cell in self.word_cells(word))
+        except AssertionError:
+            return False
 
 
 class Session:
@@ -190,6 +205,12 @@ class Session:
         line = self.screen.line(self.screen.rows - 2)
         match = re.search(r"Lines (\d+)-(\d+)/(\d+)", line)
         return tuple(map(int, match.groups())) if match else None
+
+    def wait_text(self, text):
+        self.wait_screen(lambda screen: text in screen.text())
+
+    def open_number(self, number):
+        self.key(f"{number}\r".encode())
 
     def wait_top(self, top):
         self.wait_screen(lambda _: self.range() is not None and self.range()[0] == top)
@@ -241,7 +262,7 @@ class TuiTests(unittest.TestCase):
             self.assertEqual(ui.screen.styles("[1]"), {(37, False)})
             self.assertEqual(ui.screen.styles("linked words"), {(36, False)})
             self.assertEqual(ui.screen.styles("multiple lines"), {(36, False)})
-            self.assertEqual(ui.screen.styles("0.2.0-dev"), {(37, False)})
+            self.assertEqual(ui.screen.styles("0.3.0-dev"), {(37, False)})
             self.assertIn("cafe\u0301", ui.screen.text())
 
             ui.key(b"\x1bOA")  # Up at the top
@@ -314,6 +335,214 @@ class TuiTests(unittest.TestCase):
         with self.terminal("/plain", flags=("--dump",)) as ui:
             ui.wait_screen(lambda screen: "Hello," in screen.text())
             self.assertNotIn("WabAEL", ui.screen.text())
+
+
+    def test_links_wrap_cycle_resize_and_open(self):
+        with self.terminal("/nav/start", rows=11, columns=42) as ui:
+            ui.wait_text("Page A")
+            ui.wait_text("/nav/site/a")
+            ui.key(b"\t")
+            ui.wait_screen(lambda scr: scr.selected("long linked label") and
+                           scr.selected("across lines"))
+            self.assertFalse(ui.screen.selected("Ordinary [1]"))
+            ui.wait_text("Link: " + self.url + "/nav/target/b")
+            ui.resize(11, 80)
+            ui.wait_text("Link: " + self.url + "/nav/target/b")
+            self.assertTrue(ui.screen.selected("long linked label"))
+            ui.key(b"\x1b[Z")
+            ui.wait_text("/file-redirect")
+            self.assertTrue(ui.screen.selected("Blocked redirect"))
+            ui.key(b"\t")
+            ui.wait_text("Link: " + self.url + "/nav/target/b")
+            ui.key(b"\x1b")
+            ui.wait_screen(lambda scr: "Link: " not in scr.text())
+            ui.key(b"\t")
+            ui.wait_text("Link: " + self.url + "/nav/target/b")
+            ui.key(b"\r")
+            ui.wait_text("Page B")
+            ui.key(b"q")
+
+    def test_narrow_url_preview_pages(self):
+        with self.terminal("/nav/start", columns=32) as ui:
+            ui.wait_text("Page A")
+            ui.key(b"\t")
+            ui.wait_screen(lambda scr: scr.line(8).startswith("Link: http") and
+                           scr.line(8).endswith(">"))
+            first = ui.screen.line(8)[6:-1].rstrip()
+            ui.key(b"\x1bOC")
+            ui.wait_screen(lambda scr: scr.line(8).endswith("<"))
+            second = ui.screen.line(8)[6:-1].rstrip()
+            self.assertEqual(first + second, self.url + "/nav/target/b")
+            ui.key(b"\x1bOD")
+            ui.wait_screen(lambda scr: scr.line(8).startswith("Link: http"))
+            ui.key(b"q")
+
+    def test_number_edit_missing_and_no_links(self):
+        with self.terminal("/nav/start", columns=66) as ui:
+            ui.wait_text("Page A")
+            ui.key(b"123")
+            ui.wait_text("Open link: 123_")
+            ui.key(b"\x7f")
+            ui.wait_text("Open link: 12_")
+            ui.key(b"\x1b")
+            ui.wait_screen(lambda scr: "Open link:" not in scr.text())
+            ui.open_number(9999999999)
+            ui.wait_text("Link number not found")
+            self.assertIn("Page A", ui.screen.text())
+            ui.open_number(7)
+            ui.wait_text("Page D")
+            ui.key(b"\t\x1b[Z\r")
+            ui.wait_screen(lambda scr: "Page D" in scr.text() and "Link: " not in scr.text())
+            ui.key(b"q")
+
+    def test_id_named_and_missing_anchors_without_requests(self):
+        before = self.server.requests["/nav/site/a"]
+        with self.terminal("/nav/start", rows=9, columns=66) as ui:
+            ui.wait_text("Page A")
+            ui.open_number(2)
+            ui.wait_text("Legacy anchor target")
+            ui.wait_text("/nav/site/a#legacy")
+            self.assertGreater(ui.range()[0], 1)
+            ui.key(b"[")
+            ui.wait_top(1)
+            ui.open_number(3)
+            ui.wait_text("Chinese anchor target")
+            self.assertGreater(ui.range()[0], 1)
+            ui.open_number(4)
+            ui.wait_text("Anchor not found")
+            self.assertIn("Chinese anchor target", ui.screen.text())
+            ui.open_number(10)
+            ui.wait_top(1)
+            ui.wait_text("Page A")
+            ui.key(b"q")
+        self.assertEqual(self.server.requests["/nav/site/a"], before + 1)
+
+    def test_history_branch_reload_and_restored_reading_position(self):
+        before_c = self.server.requests["/nav/target/c"]
+        before_b = self.server.requests["/nav/target/b"]
+        with self.terminal("/nav/start", rows=12, columns=70) as ui:
+            ui.wait_text("Page A")
+            ui.open_number(1)
+            ui.wait_text("Page B")
+            ui.key(b"\t")
+            ui.wait_text("/nav/target/c")
+            ui.key(b"jjj")
+            ui.wait_top(4)
+            anchor = ui.screen.line(2)
+            ui.key(b"\r")
+            ui.wait_text(f"C visit {before_c + 1}")
+            ui.key(b"\x1b[1;3D")
+            ui.wait_top(4)
+            self.assertEqual(ui.screen.line(2), anchor)
+            ui.wait_text("Link: " + self.url + "/nav/target/c")
+            ui.key(b"\x1b[1;3C")
+            ui.wait_text(f"C visit {before_c + 1}")
+            ui.key(b"r")
+            ui.wait_text(f"C visit {before_c + 2}")
+            ui.key(b"[")
+            ui.wait_top(4)
+            self.assertEqual(ui.screen.line(2), anchor)
+            ui.open_number(2)
+            ui.wait_text("Page D")
+            ui.key(b"]")
+            ui.wait_text("No forward page")
+            ui.key(b"[")
+            ui.wait_top(4)
+            ui.key(b"]")
+            ui.wait_text("Page D")
+            ui.key(b"q")
+        self.assertEqual(self.server.requests["/nav/target/b"], before_b + 1)
+        self.assertEqual(self.server.requests["/nav/target/c"], before_c + 2)
+
+    def test_navigation_failures_and_cancellation_keep_page(self):
+        self.server.slow_started.clear()
+        self.server.cancel_seen.clear()
+        with self.terminal("/nav/start", rows=10, columns=70) as ui:
+            ui.wait_text("Page A")
+            ui.key(b"j")
+            ui.wait_top(2)
+            for number, error in (
+                (5, "HTTP status 404"), (11, "HTTP status 500"),
+                (12, "unsupported response type"), (13, "8 MiB limit"),
+                (14, "protocol"),
+            ):
+                with self.subTest(number=number):
+                    ui.open_number(number)
+                    ui.wait_text(error)
+                    self.assertEqual(ui.range()[0], 2)
+                    self.assertIn("HTTP 200 | HTTP", ui.screen.text())
+            ui.open_number(6)
+            ui.wait_text("Esc Cancel")
+            self.assertTrue(self.server.slow_started.wait(2))
+            ui.key(b"\x1b")
+            ui.wait_text("Request cancelled")
+            self.assertTrue(self.server.cancel_seen.wait(2))
+            self.assertEqual(ui.range()[0], 2)
+            ui.key(b"[")
+            ui.wait_text("No back page")
+            ui.open_number(7)
+            ui.wait_text("Page D")
+            ui.key(b"q")
+
+    def test_cache_eviction_refetches_history_url(self):
+        before = self.server.requests.copy()
+        with self.terminal("/nav/chain/0", columns=66) as ui:
+            ui.wait_text("Chain page 00")
+            for number in range(1, 11):
+                ui.open_number(1)
+                ui.wait_text(f"Chain page {number:02}")
+            for number in range(9, 1, -1):
+                ui.key(b"[")
+                ui.wait_text(f"Chain page {number:02}")
+                path = f"/nav/chain/{number}"
+                self.assertEqual(self.server.requests[path], before[path] + 1)
+            ui.key(b"[")
+            ui.wait_text("Chain page 01")
+            self.assertEqual(self.server.requests["/nav/chain/1"], before["/nav/chain/1"] + 2)
+            ui.key(b"q")
+
+    def test_history_limit_and_ctrl_c_during_initial_request(self):
+        with self.terminal("/nav/chain/0", columns=66) as ui:
+            ui.wait_text("Chain page 00")
+            for number in range(1, 34):
+                ui.open_number(1)
+                ui.wait_text(f"Chain page {number:02}")
+            for number in range(32, 1, -1):
+                ui.key(b"[")
+                ui.wait_text(f"Chain page {number:02}")
+            ui.key(b"[")
+            ui.wait_text("No back page")
+            self.assertIn("Chain page 02", ui.screen.text())
+            ui.key(b"q")
+
+        self.server.slow_started.clear()
+        self.server.cancel_seen.clear()
+        with self.terminal("/nav/slow", columns=70) as ui:
+            ui.wait_text("Esc Cancel")
+            self.assertTrue(self.server.slow_started.wait(2))
+            ui.key(b"\x03")
+        self.assertTrue(self.server.cancel_seen.wait(2))
+
+    def test_url_forms(self):
+        with self.terminal("/nav/base", columns=72) as ui:
+            ui.wait_text("Base page")
+            ui.open_number(1)
+            ui.wait_text("Page B")
+            ui.key(b"q")
+        with self.terminal("/nav/forms", columns=72) as ui:
+            ui.wait_text("URL forms")
+            ui.open_number(1)
+            ui.wait_text("/nav/site/d?via=protocol")
+            ui.key(b"[")
+            ui.wait_text("URL forms")
+            ui.open_number(2)
+            ui.wait_text("/nav/site/d?via=absolute")
+            ui.key(b"q")
+        with self.terminal("/nav/start", columns=72) as ui:
+            ui.wait_text("Page A")
+            ui.open_number(9)
+            ui.wait_text("Query destination")
+            ui.key(b"q")
 
 
 if __name__ == "__main__":

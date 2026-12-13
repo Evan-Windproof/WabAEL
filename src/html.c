@@ -2,7 +2,6 @@
 #include "url.h"
 #include "utils.h"
 
-#include <curl/curl.h>
 #include <limits.h>
 #include <libxml/HTMLparser.h>
 #include <stdlib.h>
@@ -190,6 +189,6 @@ bool html_parse(const unsigned char *body, size_t length, const char *content_ty
 void html_document_free(struct html_document *document)
 {
     xmlFreeDoc(document->tree);
-    curl_free(document->base_url);
+    free(document->base_url);
     *document = (struct html_document){0};
 }

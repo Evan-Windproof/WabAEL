@@ -1,0 +1,92 @@
+#include "page.h"
+#include "utils.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static bool media_type_is(const char *header, const char *type)
+{
+    while (text_space((unsigned char)*header)) {
+        ++header;
+    }
+    size_t length = strcspn(header, ";");
+    while (length && text_space((unsigned char)header[length - 1])) {
+        --length;
+    }
+    return length == strlen(type) && ascii_equal(header, type, length);
+}
+
+bool page_render(FILE *output, struct rendered_page *page, const struct http_response *response,
+                 char error[HTTP_ERROR_SIZE])
+{
+    if (media_type_is(response->content_type, "text/plain")) {
+        if (render_plain(output, page, response->body, response->length)) {
+            return true;
+        }
+        snprintf(error, HTTP_ERROR_SIZE, "unable to render plain text");
+        return false;
+    }
+
+    if (media_type_is(response->content_type, "text/html") ||
+        media_type_is(response->content_type, "application/xhtml+xml")) {
+        struct html_document document;
+        if (!html_parse(response->body, response->length, response->content_type, response->url,
+                        &document)) {
+            snprintf(error, HTTP_ERROR_SIZE, "unable to parse HTML document");
+            return false;
+        }
+        bool rendered = render_html(output, page, &document, response->url);
+        html_document_free(&document);
+        if (!rendered) {
+            snprintf(error, HTTP_ERROR_SIZE, "unable to render HTML document within resource limits");
+        }
+        return rendered;
+    }
+
+    if (!response->length && !*response->content_type) {
+        return true;
+    }
+
+    if (*response->content_type) {
+        snprintf(error, HTTP_ERROR_SIZE, "unsupported response type: %s", response->content_type);
+    } else {
+        snprintf(error, HTTP_ERROR_SIZE, "unsupported response type (missing Content-Type)");
+    }
+    return false;
+}
+
+struct browser_page *page_create(struct http_response *response, char error[HTTP_ERROR_SIZE])
+{
+    struct browser_page *page = calloc(1, sizeof(*page));
+    if (!page) {
+        snprintf(error, HTTP_ERROR_SIZE, "unable to allocate page");
+        return NULL;
+    }
+    if (!page_render(NULL, &page->document, response, error)) {
+        page_free(page);
+        return NULL;
+    }
+    page->url = response->url;
+    response->url = NULL;
+    page->status = response->status;
+    page->https = response->https;
+    return page;
+}
+
+size_t page_memory(const struct browser_page *page)
+{
+    const struct rendered_page *doc = &page->document;
+    return sizeof(*page) + (page->url ? strlen(page->url) + 1 : 0) +
+           doc->text_capacity + doc->span_capacity * sizeof(*doc->spans) +
+           doc->link_capacity * sizeof(*doc->links) + doc->link_bytes +
+           doc->anchor_capacity * sizeof(*doc->anchors) + doc->anchor_bytes;
+}
+
+void page_free(struct browser_page *page)
+{
+    if (page) {
+        free(page->url);
+        rendered_page_free(&page->document);
+        free(page);
+    }
+}

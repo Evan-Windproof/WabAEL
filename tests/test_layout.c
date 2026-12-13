@@ -45,7 +45,7 @@ int main(void)
                  (const char *[]){"a", ""}, 2);
     expect_lines((const unsigned char *)"", 6, NULL, NULL, 0);
     expect_lines((const unsigned char *)"    abcdef\n\tcall()", 6,
-                 &(struct render_span){0, 19, RENDER_CODE},
+                 &(struct render_span){.start = 0, .end = 19, .style = RENDER_CODE},
                  (const char *[]){"    ab", "cdef", "\t", "call()"}, 4);
 
     struct layout_glyph glyph;

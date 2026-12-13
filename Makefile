@@ -17,6 +17,8 @@ SOURCES := $(wildcard src/*.c)
 OBJECTS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 BINARY := $(BUILD_DIR)/wabael
 LAYOUT_TEST := $(BUILD_DIR)/test_layout
+CACHE_TEST := $(BUILD_DIR)/test_cache
+TEST_OBJECTS := $(addprefix $(BUILD_DIR)/,cache.o page.o render.o html.o url.o utils.o)
 
 .PHONY: all clean debug test install uninstall
 
@@ -32,13 +34,17 @@ $(BUILD_DIR)/%.o: src/%.c Makefile
 -include $(OBJECTS:.o=.d)
 
 debug:
-	$(MAKE) BUILD_DIR=build/debug all build/debug/test_layout
+	$(MAKE) BUILD_DIR=build/debug all build/debug/test_layout build/debug/test_cache
 
 $(LAYOUT_TEST): tests/test_layout.c $(BUILD_DIR)/layout.o $(BUILD_DIR)/utils.o Makefile
 	$(CC) $(CPPFLAGS) -Iinclude $(PACKAGE_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG_CFLAGS) $(SANITIZER_CFLAGS) $(LDFLAGS) $(SANITIZER_LDFLAGS) -o $@ $(filter-out Makefile,$^) $(LDLIBS)
 
-test: $(BINARY) $(LAYOUT_TEST)
+$(CACHE_TEST): tests/test_cache.c $(TEST_OBJECTS) Makefile
+	$(CC) $(CPPFLAGS) -Iinclude $(PACKAGE_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG_CFLAGS) $(SANITIZER_CFLAGS) $(LDFLAGS) $(SANITIZER_LDFLAGS) -o $@ $(filter-out Makefile,$^) $(PACKAGE_LIBS) $(LDLIBS)
+
+test: $(BINARY) $(LAYOUT_TEST) $(CACHE_TEST)
 	$(LAYOUT_TEST)
+	$(CACHE_TEST)
 	python3 tests/test_cli.py $(BINARY)
 	python3 -B tests/test_tui.py $(BINARY)
 

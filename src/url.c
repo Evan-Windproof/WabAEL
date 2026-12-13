@@ -2,7 +2,6 @@
 #include "utils.h"
 
 #include <curl/curl.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,12 +29,16 @@ static enum url_status finish(CURLU *url, CURLUcode code, char **result)
         code = curl_url_get(url, CURLUPART_SCHEME, &scheme, 0);
     }
     if (code == CURLUE_OK && http_scheme(scheme, strlen(scheme))) {
-        code = curl_url_get(url, CURLUPART_URL, result, 0);
-        if (code == CURLUE_OK && strlen(*result) > URL_MAX_LENGTH) {
-            curl_free(*result);
-            *result = NULL;
-            code = CURLUE_MALFORMED_INPUT;
+        char *normalized = NULL;
+        code = curl_url_get(url, CURLUPART_URL, &normalized, 0);
+        if (code == CURLUE_OK) {
+            if (strlen(normalized) > URL_MAX_LENGTH) {
+                code = CURLUE_MALFORMED_INPUT;
+            } else if (!(*result = copy_string(normalized))) {
+                code = CURLUE_OUT_OF_MEMORY;
+            }
         }
+        curl_free(normalized);
     } else if (code == CURLUE_OK) {
         code = CURLUE_UNSUPPORTED_SCHEME;
     }
@@ -96,6 +99,11 @@ enum url_status url_resolve(const char *base, const char *reference, char **resu
     if (length > URL_MAX_LENGTH) {
         return URL_INVALID;
     }
+    const char *colon = memchr(reference, ':', length);
+    if (colon && (size_t)(colon - reference) < strcspn(reference, "/?#") &&
+        !http_scheme(reference, (size_t)(colon - reference))) {
+        return URL_INVALID;
+    }
 
     char *trimmed = malloc(length + 1);
     if (!trimmed) {
@@ -117,6 +125,56 @@ enum url_status url_resolve(const char *base, const char *reference, char **resu
     if (code == CURLUE_OK && length) {
         code = curl_url_set(url, CURLUPART_URL, trimmed, CURLU_URLENCODE);
     }
+    bool empty_fragment = length && trimmed[length - 1] == '#' &&
+                          strchr(trimmed, '#') == trimmed + length - 1;
     free(trimmed);
-    return finish(url, code, result);
+    enum url_status status = finish(url, code, result);
+    if (status == URL_OK && empty_fragment && !strchr(*result, '#')) {
+        size_t used = strlen(*result);
+        char *expanded = used < URL_MAX_LENGTH ? malloc(used + 2) : NULL;
+        if (expanded) {
+            memcpy(expanded, *result, used);
+            expanded[used] = '#';
+            expanded[used + 1] = '\0';
+        }
+        free(*result);
+        *result = expanded;
+        status = expanded ? URL_OK : used < URL_MAX_LENGTH ? URL_NO_MEMORY : URL_INVALID;
+    }
+    return status;
+}
+
+static char *document_key(const char *text)
+{
+    CURLU *url = curl_url();
+    if (!url) {
+        return NULL;
+    }
+    char *host = NULL;
+    char *key = NULL;
+    if (curl_url_set(url, CURLUPART_URL, text, 0) == CURLUE_OK &&
+        curl_url_get(url, CURLUPART_HOST, &host, 0) == CURLUE_OK) {
+        for (char *byte = host; *byte; ++byte) {
+            if (*byte >= 'A' && *byte <= 'Z') {
+                *byte += 'a' - 'A';
+            }
+        }
+        if (curl_url_set(url, CURLUPART_HOST, host, 0) == CURLUE_OK &&
+            curl_url_set(url, CURLUPART_FRAGMENT, NULL, 0) == CURLUE_OK) {
+            curl_url_get(url, CURLUPART_URL, &key, CURLU_NO_DEFAULT_PORT);
+        }
+    }
+    curl_free(host);
+    curl_url_cleanup(url);
+    return key;
+}
+
+bool url_same_document(const char *left, const char *right)
+{
+    char *a = document_key(left);
+    char *b = document_key(right);
+    bool equal = a && b && strcmp(a, b) == 0;
+    curl_free(a);
+    curl_free(b);
+    return equal;
 }

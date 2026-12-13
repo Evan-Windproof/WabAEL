@@ -18,12 +18,18 @@ struct row {
 };
 
 #define PAGE_TEXT_LIMIT (24u * 1024u * 1024u)
+#define LINK_LIMIT 16384u
+#define LINK_BYTE_LIMIT (4u * 1024u * 1024u)
+#define ANCHOR_LIMIT 16384u
+#define ANCHOR_BYTE_LIMIT (2u * 1024u * 1024u)
 #define PAGE_SPAN_LIMIT (8u * 1024u * 1024u / sizeof(struct render_span))
 
 struct renderer {
     FILE *output;
     struct rendered_page *page;
     unsigned style;
+    uint32_t active_link;
+    size_t positioned_anchors;
     size_t text_writes;
     const char *base;
     const xmlNode **links;
@@ -42,7 +48,7 @@ struct renderer {
 };
 
 static bool append_page(struct rendered_page *page, const unsigned char *text,
-                        size_t length, unsigned style)
+                        size_t length, unsigned style, uint32_t link)
 {
     if (length > PAGE_TEXT_LIMIT - page->length) {
         return false;
@@ -66,7 +72,7 @@ static bool append_page(struct rendered_page *page, const unsigned char *text,
 
     if (style != RENDER_NORMAL) {
         struct render_span *last = page->span_count ? &page->spans[page->span_count - 1] : NULL;
-        if (last && last->end == page->length && last->style == style) {
+        if (last && last->end == page->length && last->style == style && last->link == link) {
             last->end = (uint32_t)end;
         } else {
             if (page->span_count == page->span_capacity) {
@@ -85,7 +91,7 @@ static bool append_page(struct rendered_page *page, const unsigned char *text,
                 page->span_capacity = capacity;
             }
             page->spans[page->span_count++] = (struct render_span){
-                (uint32_t)page->length, (uint32_t)end, style
+                (uint32_t)page->length, (uint32_t)end, style, link
             };
         }
     }
@@ -99,7 +105,7 @@ static bool emit_chunk(void *context, const unsigned char *data, size_t length)
 {
     struct renderer *render = context;
     return render->output ? fwrite(data, 1, length, render->output) == length
-                          : append_page(render->page, data, length, render->style);
+                          : append_page(render->page, data, length, render->style, render->active_link);
 }
 
 static void emit(struct renderer *render, const void *data, size_t length)
@@ -129,6 +135,16 @@ static void separate(struct renderer *render, unsigned lines)
     render->space = false;
 }
 
+static void position_anchors(struct renderer *render)
+{
+    if (render->page) {
+        struct rendered_page *page = render->page;
+        while (render->positioned_anchors < page->anchor_count) {
+            page->anchors[render->positioned_anchors++].offset = (uint32_t)page->length;
+        }
+    }
+}
+
 static void put(struct renderer *render, const void *data, size_t length)
 {
     if (render->written) {
@@ -144,6 +160,13 @@ static void put(struct renderer *render, const void *data, size_t length)
         emit(render, " ", 1);
     }
 
+    position_anchors(render);
+    if (render->page && render->active_link) {
+        struct render_link *link = &render->page->links[render->active_link - 1];
+        if (link->offset == UINT32_MAX) {
+            link->offset = (uint32_t)render->page->length;
+        }
+    }
     render->separation = 0;
     render->breaks = 0;
     render->space = false;
@@ -241,6 +264,60 @@ static enum url_status link_url(const struct renderer *render, const xmlNode *no
     return status;
 }
 
+static bool add_link(struct rendered_page *page, char *url)
+{
+    size_t bytes = strlen(url) + 1;
+    if (page->link_count == LINK_LIMIT || bytes > LINK_BYTE_LIMIT - page->link_bytes) {
+        return false;
+    }
+    if (page->link_count == page->link_capacity) {
+        size_t capacity = page->link_capacity ? page->link_capacity * 2 : 16;
+        struct render_link *links = realloc(page->links, capacity * sizeof(*links));
+        if (!links) {
+            return false;
+        }
+        page->links = links;
+        page->link_capacity = capacity;
+    }
+    page->links[page->link_count++] = (struct render_link){url, UINT32_MAX};
+    page->link_bytes += bytes;
+    return true;
+}
+
+static bool remember_anchor(struct rendered_page *page, const xmlNode *node, bool legacy)
+{
+    const xmlChar *property = BAD_CAST (legacy ? "name" : "id");
+    if (!xmlHasProp(node, property)) {
+        return true;
+    }
+    xmlChar *name = xmlGetProp(node, property);
+    if (!name) {
+        return false;
+    }
+    size_t bytes = (size_t)xmlStrlen(name) + 1;
+    if (bytes == 1 || bytes > URL_MAX_LENGTH) {
+        xmlFree(name);
+        return true;
+    }
+    if (page->anchor_count == ANCHOR_LIMIT || bytes > ANCHOR_BYTE_LIMIT - page->anchor_bytes) {
+        xmlFree(name);
+        return false;
+    }
+    if (page->anchor_count == page->anchor_capacity) {
+        size_t capacity = page->anchor_capacity ? page->anchor_capacity * 2 : 16;
+        struct render_anchor *anchors = realloc(page->anchors, capacity * sizeof(*anchors));
+        if (!anchors) {
+            xmlFree(name);
+            return false;
+        }
+        page->anchors = anchors;
+        page->anchor_capacity = capacity;
+    }
+    page->anchors[page->anchor_count++] = (struct render_anchor){.name = name, .legacy = legacy};
+    page->anchor_bytes += bytes;
+    return true;
+}
+
 static bool remember_link(struct renderer *render, const xmlNode *node)
 {
     char *resolved = NULL;
@@ -249,7 +326,16 @@ static bool remember_link(struct renderer *render, const xmlNode *node)
         render->failed = status == URL_NO_MEMORY;
         return false;
     }
-    curl_free(resolved);
+    if (render->page) {
+        if (!add_link(render->page, resolved)) {
+            free(resolved);
+            render->failed = true;
+            return false;
+        }
+        ++render->link_count;
+        return true;
+    }
+    free(resolved);
 
     if (render->link_count == render->link_capacity) {
         if (render->link_capacity > SIZE_MAX / sizeof(*render->links) / 2) {
@@ -436,6 +522,11 @@ static void render_element(struct renderer *render, const xmlNode *node, unsigne
     if (has_tag(node, ignored)) {
         return;
     }
+    if (render->page && (!remember_anchor(render->page, node, false) ||
+                         (html_is(node, "a") && !remember_anchor(render->page, node, true)))) {
+        render->failed = true;
+        return;
+    }
     if (html_is(node, "br")) {
         if (render->in_cell) {
             render->space = true;
@@ -474,6 +565,7 @@ static void render_element(struct renderer *render, const xmlNode *node, unsigne
             render->indent += 2;
         }
         unsigned previous_style = render->style;
+        uint32_t previous_link = render->active_link;
         bool code = html_is(node, "pre") || html_is(node, "code");
         bool linked = anchor && remember_link(render, node);
         size_t number = render->link_count;
@@ -485,6 +577,7 @@ static void render_element(struct renderer *render, const xmlNode *node, unsigne
         }
         if (linked) {
             render->style |= RENDER_LINK;
+            render->active_link = (uint32_t)number;
         }
         size_t before = render->text_writes;
         walk(render, node->children, depth + 1, preserve || code);
@@ -499,6 +592,7 @@ static void render_element(struct renderer *render, const xmlNode *node, unsigne
             }
         }
         render->style = previous_style;
+        render->active_link = previous_link;
         if (quote) {
             render->indent -= 2;
         }
@@ -532,17 +626,25 @@ static void write_links(struct renderer *render)
     literal(render, "Links:");
     render->style = RENDER_LINK;
     for (size_t index = 0; index < render->link_count && !render->failed; ++index) {
-        char *url = NULL;
-        if (link_url(render, render->links[index], &url) != URL_OK) {
-            render->failed = true;
-            break;
+        char *temporary = NULL;
+        const char *url;
+        if (render->page) {
+            url = render->page->links[index].url;
+            render->active_link = (uint32_t)index + 1;
+        } else {
+            if (link_url(render, render->links[index], &temporary) != URL_OK) {
+                render->failed = true;
+                break;
+            }
+            url = temporary;
         }
+
         separate(render, 1);
         char marker[32];
         snprintf(marker, sizeof(marker), "[%zu] ", index + 1);
         literal(render, marker);
         render->failed = render->failed || !filter_safe_text(emit_chunk, render, url, strlen(url));
-        curl_free(url);
+        free(temporary);
     }
 }
 
@@ -566,10 +668,21 @@ bool render_html(FILE *output, struct rendered_page *page,
     if (title) {
         render.style = RENDER_HEADING;
         walk(&render, title->children, 0, false);
+        if (page && page->length) {
+            size_t length = page->length;
+            if (length >= sizeof(page->title)) {
+                length = sizeof(page->title) - 1;
+                while ((page->text[length] & 0xc0) == 0x80) {
+                    --length;
+                }
+            }
+            memcpy(page->title, page->text, length);
+        }
         render.style = RENDER_NORMAL;
         separate(&render, 2);
     }
     walk(&render, root, 0, false);
+    position_anchors(&render);
     write_links(&render);
     if (render.written && !render.breaks) {
         newline(&render);
@@ -584,8 +697,46 @@ bool render_plain(FILE *output, struct rendered_page *page, const void *data, si
     return filter_safe_text(emit_chunk, &render, data, length);
 }
 
+bool rendered_anchor_offset(const struct rendered_page *page, const char *fragment, size_t *offset)
+{
+    int length;
+    char *decoded = curl_easy_unescape(NULL, fragment, 0, &length);
+    if (!decoded) {
+        return false;
+    }
+
+    const struct render_anchor *found = NULL;
+    for (size_t index = 0; index < page->anchor_count; ++index) {
+        const struct render_anchor *anchor = &page->anchors[index];
+        if ((size_t)length == strlen((const char *)anchor->name) &&
+            memcmp(anchor->name, decoded, (size_t)length) == 0) {
+            if (!found || !anchor->legacy) {
+                found = anchor;
+            }
+            if (!anchor->legacy) {
+                break;
+            }
+        }
+    }
+    bool top = !length || (length == 3 && ascii_equal(decoded, "top", 3));
+    curl_free(decoded);
+    if (found || top) {
+        *offset = found ? found->offset : 0;
+        return true;
+    }
+    return false;
+}
+
 void rendered_page_free(struct rendered_page *page)
 {
+    for (size_t index = 0; index < page->link_count; ++index) {
+        free(page->links[index].url);
+    }
+    for (size_t index = 0; index < page->anchor_count; ++index) {
+        xmlFree(page->anchors[index].name);
+    }
+    free(page->links);
+    free(page->anchors);
     free(page->text);
     free(page->spans);
     *page = (struct rendered_page){0};
