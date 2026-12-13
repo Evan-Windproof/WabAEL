@@ -107,6 +107,18 @@ static bool find_base(xmlNode *node, size_t depth, const char *final_url, char *
     return true;
 }
 
+/* Bound traversal work before building any derived document structures. */
+static bool within_budget(const xmlNode *node, unsigned depth, size_t *remaining)
+{
+    if (depth > HTML_MAX_DEPTH) return false;
+    for (; node; node = node->next) {
+        if (!*remaining) return false;
+        --*remaining;
+        if (node->children && !within_budget(node->children, depth + 1, remaining)) return false;
+    }
+    return true;
+}
+
 bool html_parse(const unsigned char *body, size_t length, const char *content_type,
                 const char *final_url, struct html_document *document)
 {
@@ -179,7 +191,10 @@ bool html_parse(const unsigned char *body, size_t length, const char *content_ty
         return false;
     }
 
-    if (!find_base(xmlDocGetRootElement(document->tree), 0, final_url, &document->base_url)) {
+    size_t remaining = HTML_MAX_NODES;
+    xmlNode *root = xmlDocGetRootElement(document->tree);
+    if (!within_budget(root, 0, &remaining) ||
+        !find_base(root, 0, final_url, &document->base_url)) {
         html_document_free(document);
         return false;
     }

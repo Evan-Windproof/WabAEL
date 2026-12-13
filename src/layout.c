@@ -51,7 +51,7 @@ size_t layout_next(const unsigned char *text, size_t length, unsigned column,
     while (used < length) {
         uint32_t mark;
         size_t bytes = utf8_decode(text + used, length - used, &mark);
-        if (!bytes || mark < 0xa0 || wcwidth((wchar_t)mark) != 0) {
+        if (!bytes || mark < 0xa0 || bidi_control(mark) || wcwidth((wchar_t)mark) != 0) {
             break;
         }
         if (count < LAYOUT_CLUSTER_MAX) {

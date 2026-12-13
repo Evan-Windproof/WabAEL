@@ -29,6 +29,7 @@ Press `M` to open `wabael://downloads`. It shows transferred bytes,
 total size when known, speed, estimated time, destination, and final
 status. Esc cancels an active transfer. Failed or cancelled transfers
 can be started anew from the manager when the transfer had no known
-authentication state. Clearing records leaves the files intact.
+authentication state and its URL contains neither a query nor a fragment.
+Clearing records leaves the files intact.
 There is one transfer slot for navigation or a download. You can read
 loaded documents or open internal pages while downloads run.

@@ -186,6 +186,7 @@ class ProfileTests(unittest.TestCase):
             ui.wait_text("1 matching records")
             ui.key(b"\t\t\tT")
             self.url_is(ui, self.url + "/plain")
+            ui.wait_text("Hello,")
             ui.key(b"\x04")
             ui.wait_text("Bookmark title:")
             self.replace_input(ui, "Edited bookmark")

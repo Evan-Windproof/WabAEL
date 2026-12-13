@@ -222,10 +222,10 @@ static void show_downloads(struct local_builder *builder, const struct downloads
                  task->bytes > task->expected ? UINT64_C(100) : task->bytes * 100 / task->expected);
         }
         if (task->seconds > 0.01) {
-            double rate = task->bytes / task->seconds;
+            double rate = (double)task->bytes / task->seconds;
             line(builder, " | %.1f MiB/s", rate / (1024.0 * 1024.0));
             if (task->status == DOWNLOAD_ACTIVE && rate > 0 && task->expected > task->bytes)
-                line(builder, " | %.0f s remaining", (task->expected - task->bytes) / rate);
+                line(builder, " | %.0f s remaining", (double)(task->expected - task->bytes) / rate);
         }
         line(builder, "\n%s\n", task->path);
         if (*task->error) line(builder, "%s\n", task->error);
@@ -299,7 +299,7 @@ struct browser_page *internal_build(const char *url, const struct browser_profil
         line(&builder, "WabAEL %s\nThe Web, in its purest form.\n\n"
              "A lightweight terminal browser. Wab comes from Web, and AEL comes from "
              "the first three letters of Aelthoren.\n"
-             "GPL-3.0 | Phase 6 development | Mode: %s\n"
+             "GPL-3.0 | Phase 7 development | Mode: %s\n"
              "Linked libcurl: %s | Linked libxml2: %s | ncursesw headers: %s\n",
              WABAEL_VERSION, profile->private_mode ? "Private" : "Normal",
              curl_version_info(CURLVERSION_NOW)->version, xmlParserVersion, NCURSES_VERSION);

@@ -129,6 +129,12 @@ int main(int argc, char **argv)
         profile.no_cookies = true;
         cookies_configure(false);
     }
+    if (url && !internal_route(url) && strchr(url, '@')) {
+        char *clean = profile_url(url, true);
+        secure_free(url);
+        url = clean;
+        if (!url) error = "invalid HTTP or HTTPS URL";
+    }
     bool success = false;
     if (error) {
         diagnostic(error);

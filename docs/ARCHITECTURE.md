@@ -190,3 +190,14 @@ to stream to a descriptor. It publishes the file with an atomic
 no-replacement link after a successful transfer, sync and close. The
 in-memory list retains up to 24 task records. Internal response information
 uses an allowlist of response metadata and is generated without network I/O.
+
+## Resource accounting
+
+Navigation allocates response information when first requested in a tab
+and frees it at teardown. Local pages borrow this snapshot. Entering a
+local route drops any pending web offer. The candidate layout and page
+are checked together against the 64 MiB resident budget after reservations.
+Form storage accounts for vector capacity and reserves future editable
+values by type. An incomplete model disables submission. The budget excludes
+transient parser allocations, allocator overhead and library internals.
+See [Security](SECURITY.md) for individual limits.

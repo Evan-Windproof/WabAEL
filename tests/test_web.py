@@ -92,6 +92,19 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(PASSWORD_FORM.format(method="post", action="/cross"))
         elif path == "/received":
             self.reply("<title>Submission received</title><p id=result>GET result</p>")
+        elif path == "/transport":
+            self.reply("", status=302, Location=self.server.other + "/ordinary")
+        elif path == "/discard":
+            self.reply(b"x" * (8 * 1024 * 1024 + 1), status=302, Location="/ordinary")
+        elif path == "/metadata":
+            self.reply("metadata", Content_Disposition="inline; " + "a" * 2100)
+        elif path == "/nodes":
+            self.reply("<p>text</p>" * 100001)
+        elif path == "/safe-display":
+            self.reply('<p>中文\u202eabc\u2069</p><a href="https://u:sample-secret@example.org/">link</a>')
+        elif path == "/form-limit":
+            self.reply("<title>Resource check</title><form><button>Submit</button>" +
+                       '<input type="hidden" name="item">' * 512 + "</form>")
         elif path == "/cookie":
             self.reply('<title>Cookie set</title><a href="/show">Same origin</a>'
                        f'<a href="{self.server.other}/show">Other origin</a>',
@@ -201,6 +214,26 @@ class WebTests(unittest.TestCase):
         }
         for server in (self.http, self.peer, self.https):
             server.events.clear()
+
+    def test_display_limits_and_transport(self):
+        for target, message in ((self.secure + "/transport", "downgrade"),
+                                (self.url + "/discard", "discarded response"),
+                                (self.url + "/metadata", "header limit"),
+                                (self.url + "/nodes", "unable to parse")):
+            result = self.dump(target)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+        self.assertFalse(self.peer.events)
+        result = self.dump(self.url + "/safe-display")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("中文abc", result.stdout)
+        self.assertIn("https://example.org/", result.stdout)
+        self.assertNotIn("sample-secret", result.stdout)
+        with self.terminal(self.url + "/form-limit") as ui:
+            ui.wait_text("Submission disabled")
+            ui.open_number(1)
+            ui.wait_text("Unsupported form action")
+            ui.key(b"q")
 
     def test_form_successful_controls_validation_and_get_url(self):
         with self.terminal(self.url + "/form") as ui:
@@ -448,6 +481,24 @@ class WebTests(unittest.TestCase):
         result = self.dump(self.url + "/payload")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("download confirmation", result.stderr)
+
+    def test_download_retry_avoids_queries(self):
+        self.configure("[downloads]\nconfirm_download = false\n")
+        for suffix in ("", "?reference=example"):
+            with self.terminal() as ui:
+                ui.wait_text("Ctrl+L")
+                ui.open_address(self.url + "/slow.bin" + suffix)
+                ui.wait_text("W to download")
+                ui.key(b"W\r")
+                ui.wait_text("Downloading")
+                ui.key(b"\x1b")
+                ui.wait_text("Cancelled |")
+                if suffix:
+                    self.assertNotIn("Retry download", ui.screen.text())
+                else:
+                    ui.wait_text("Retry download")
+                ui.key(b"q")
+            self.assertEqual(list(self.downloads.iterdir()), [])
 
     def test_download_limit_cancel_failure_and_unsafe_paths(self):
         self.configure("[downloads]\nmax_file_size_mib = 1\nconfirm_download = false\n")

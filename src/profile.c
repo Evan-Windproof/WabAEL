@@ -96,9 +96,10 @@ char *profile_url(const char *input, bool strip_credentials)
     CURLUcode p = curl_url_get(parsed, CURLUPART_PASSWORD, &password, 0);
     bool credentials = u == CURLUE_OK || p == CURLUE_OK;
     curl_free(user);
+    if (password) secure_clear(password, strlen(password));
     curl_free(password);
     if (credentials || u != CURLUE_NO_USER || p != CURLUE_NO_PASSWORD) {
-        free(url);
+        secure_free(url);
         url = NULL;
         char *clean = NULL;
         if (credentials && strip_credentials &&

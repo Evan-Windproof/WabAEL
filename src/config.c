@@ -130,12 +130,9 @@ bool config_set(struct browser_config *config, enum config_key key, const char *
         }
     }
     if (key == CFG_HOME && strcmp(value, HOME_URL)) {
-        char *normalized = NULL;
-        bool ok = url_resolve(value, "", &normalized) == URL_OK;
+        char *normalized = profile_url(value, false);
+        if (!normalized) return false;
         free(normalized);
-        if (!ok) {
-            return false;
-        }
     } else if (key == CFG_SEARCH) {
         struct search_provider probe;
         if (!search_set_provider(&probe, value)) {

@@ -35,7 +35,7 @@ struct html_form {
 struct forms {
     struct html_form *items;
     struct form_control *controls;
-    size_t count, control_count, bytes;
+    size_t count, control_count, bytes, item_capacity, control_capacity;
     bool limited;
 };
 

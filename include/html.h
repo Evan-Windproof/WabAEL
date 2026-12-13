@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #define HTML_MAX_DEPTH 128u
+#define HTML_MAX_NODES 200000u
 
 struct html_document {
     xmlDocPtr tree;

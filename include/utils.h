@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdint.h>
 
-#define WABAEL_VERSION "0.6.0-dev"
+#define WABAEL_VERSION "0.7.0-dev"
 
 void secure_clear(void *data, size_t length);
 void secure_free(char *text);
@@ -15,6 +15,7 @@ bool text_space(unsigned char byte);
 bool ascii_equal(const char *left, const char *right, size_t length);
 
 size_t utf8_decode(const unsigned char *bytes, size_t available, uint32_t *point);
+bool bidi_control(uint32_t point);
 bool utf8_valid(const unsigned char *data, size_t length);
 
 /* Advances over one printable character, or an entire discarded control sequence.

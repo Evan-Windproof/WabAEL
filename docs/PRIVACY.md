@@ -42,3 +42,9 @@ must be owned by the current user, regular, and free of group or other
 write permissions. Data management deletes only the named managed files
 after confirmation. History, bookmarks, saved sessions, and the in-memory
 cache are independently managed.
+
+Cross-origin form submissions omit the shared cookie jar. Page information
+uses a generic title for responses marked for no replay. A completed task
+or a task ineligible for retry releases its URL at transfer end. URLs can
+still contain sensitive text in their paths. Avoid passing secrets on the
+command line, where process listings or shell history can expose them.

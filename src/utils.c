@@ -53,6 +53,7 @@ bool ascii_equal(const char *left, const char *right, size_t length)
 
 size_t utf8_decode(const unsigned char *bytes, size_t available, uint32_t *point)
 {
+    if (!available) return 0;
     unsigned char first = bytes[0];
     if (first < 0x80) {
         *point = first;
@@ -103,6 +104,12 @@ bool utf8_valid(const unsigned char *data, size_t length)
         data += size;
     }
     return true;
+}
+
+bool bidi_control(uint32_t point)
+{
+    return point == 0x061c || point == 0x200e || point == 0x200f ||
+           (point >= 0x202a && point <= 0x202e) || (point >= 0x2066 && point <= 0x2069);
 }
 
 static bool control_string(uint32_t point)
@@ -180,6 +187,7 @@ size_t safe_character(const unsigned char **input, const unsigned char *end,
          point != '\f' && point != '\v') || (point >= 0x7f && point <= 0x9f)) {
         return 0;
     }
+    if (bidi_control(point)) return 0;
     *character = start;
     return size;
 }

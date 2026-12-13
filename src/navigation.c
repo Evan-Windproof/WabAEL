@@ -117,7 +117,9 @@ static struct browser_page *take_inactive_form(struct navigation *nav)
 
 static void suspend_current_page(struct navigation *nav, struct browser_page *page, uint64_t id)
 {
+    size_t other_active = nav->active ? 0 : nav->store->active_bytes;
     if (page->document.forms && !page->no_cache && page->cookie_epoch == cookies_generation() &&
+        other_active + FIND_RESERVE + nav->store->inactive_form_bytes + page_memory(page) <= RESIDENT_BYTES &&
         page_memory(page) <= INACTIVE_FORM_BYTES - nav->store->inactive_form_bytes) {
         forms_clear_passwords(page->document.forms);
         nav->inactive_form = page;
@@ -130,7 +132,9 @@ static void suspend_current_page(struct navigation *nav, struct browser_page *pa
 static bool build_layout(struct navigation *nav, const struct browser_page *page,
                          struct text_layout *layout, unsigned width)
 {
-    if (layout_reflow(layout, &page->document, width)) {
+    size_t reserved = nav->store->inactive_form_bytes + FIND_RESERVE;
+    if (layout_reflow(layout, &page->document, width) &&
+        page_memory(page) + layout->capacity * sizeof(*layout->lines) <= RESIDENT_BYTES - reserved) {
         return true;
     }
     layout_free(layout);
@@ -235,6 +239,7 @@ static void jump_anchor(struct navigation *nav, const char *target, const char *
     }
     const struct history_entry *current = navigation_entry(nav);
     struct history_entry entry;
+    if (!current) return;
     const char *request = current->no_replay ? current->request_url : target;
     const char *final = current->no_replay ? current->final_url : target;
     if (!make_entry(&entry, request, final, nav->page, current->document_id, position)) {
@@ -442,7 +447,8 @@ static void commit_response(struct navigation *nav, struct browser_page *page,
     }
     secure_free(effective);
 
-    uint64_t old_id = nav->count ? navigation_entry(nav)->document_id : 0;
+    const struct history_entry *previous = navigation_entry(nav);
+    uint64_t old_id = previous ? previous->document_id : 0;
     struct browser_page *old = nav->page;
     if (action == NAV_OPEN) {
         append_history(nav, entry);
@@ -516,8 +522,10 @@ void navigation_update(struct navigation *nav)
 static void visit_local(struct navigation *nav, const char *url, enum navigation_action action,
                         size_t index)
 {
+    secure_free(nav->offer);
+    nav->offer = NULL;
     nav->local.downloads = &nav->store->downloads;
-    nav->local.information = &nav->information;
+    nav->local.information = nav->information;
     struct browser_page *page = nav->store->profile ?
         internal_build(url, nav->store->profile, &nav->local, nav->store->cache.count,
                        nav->store->cache.bytes) : home_page(nav->store->provider);
@@ -535,10 +543,15 @@ void navigation_info(struct navigation *nav)
         navigation_message(nav, "Open a web page to view its response information", true);
         return;
     }
-    struct page_information *info = &nav->information;
+    if (!nav->information) nav->information = malloc(sizeof(*nav->information));
+    struct page_information *info = nav->information;
+    if (!info) {
+        navigation_message(nav, "Unable to allocate page information", true);
+        return;
+    }
     memset(info, 0, sizeof(*info));
     info->valid = true;
-    snprintf(info->title, sizeof(info->title), "%s", entry->title);
+    snprintf(info->title, sizeof(info->title), "%s", entry->no_replay ? "Private response" : entry->title);
     const char *urls[] = {entry->request_url, entry->final_url};
     char *dest[] = {info->requested, info->final};
     for (size_t i = 0; i < 2; ++i) {
@@ -581,8 +594,9 @@ void navigation_local(struct navigation *nav, const char *url)
 
 void navigation_refresh_local(struct navigation *nav)
 {
-    if (nav->page && nav->page->source) {
-        visit_local(nav, navigation_entry(nav)->request_url, NAV_RELOAD, nav->current);
+    const struct history_entry *entry = navigation_entry(nav);
+    if (entry && nav->page && nav->page->source) {
+        visit_local(nav, entry->request_url, NAV_RELOAD, nav->current);
     }
 }
 
@@ -601,7 +615,7 @@ void navigation_restore(struct navigation *nav)
 {
     if (nav->needs_restore && !nav->pending.request) {
         const struct history_entry *entry = navigation_entry(nav);
-        if (entry->no_replay) {
+        if (!entry || entry->no_replay) {
             nav->needs_restore = false;
             navigation_message(nav, "Request was not replayed | Return to the form to submit again", false);
         } else if (internal_route(entry->request_url)) {
@@ -643,7 +657,9 @@ void navigation_activate(struct navigation *nav, unsigned width)
 void navigation_suspend(struct navigation *nav)
 {
     if (nav->page) {
-        suspend_current_page(nav, nav->page, navigation_entry(nav)->document_id);
+        const struct history_entry *entry = navigation_entry(nav);
+        if (entry) suspend_current_page(nav, nav->page, entry->document_id);
+        else page_free(nav->page);
         nav->page = NULL;
     }
     layout_free(&nav->layout);
@@ -662,6 +678,7 @@ void navigation_free(struct navigation *nav)
     }
     page_free(nav->page);
     page_free(take_inactive_form(nav));
+    free(nav->information);
     free(nav->local.draft);
     layout_free(&nav->layout);
     if (nav->active) {

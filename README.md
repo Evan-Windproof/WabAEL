@@ -228,13 +228,17 @@ limit, certificate validation, and redirect limits.
 
 ## Development Status
 
-Phase 6 is version `0.6.0-dev`. The verification suite includes local
+Phase 7 is version `0.7.0-dev`. The verification suite includes local
 HTTP and HTTPS fixtures for forms, cookies, Basic Authentication,
 response information, and downloads, as well as the earlier CLI,
 PTY, Unicode paste, and isolated-profile tests. Run `make test`
 with Python 3 and the OpenSSL command-line tool available.
 
 See [Architecture](docs/ARCHITECTURE.md) for the data flow and ownership rules.
+
+See the [security controls](docs/SECURITY.md), [threat model](docs/THREAT_MODEL.md),
+[review findings](docs/AUDIT.md), [test instructions](docs/TESTING.md) and
+[measurements](docs/BENCHMARKS.md). Follow [SECURITY.md](SECURITY.md) for private reporting.
 
 ## License
 

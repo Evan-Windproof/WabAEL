@@ -21,7 +21,7 @@ struct http_request {
     char *url, *post, *username, *password;
     const char *error;
     char type[512];
-    size_t capacity, header_bytes, post_length;
+    size_t capacity, header_bytes, post_length, discarded;
     bool attached, use_cookies, offered;
     unsigned redirects;
     struct timespec started;
@@ -40,7 +40,7 @@ static double elapsed(const struct timespec *start)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return (double)(now.tv_sec - start->tv_sec) + (now.tv_nsec - start->tv_nsec) / 1e9;
+    return (double)(now.tv_sec - start->tv_sec) + (double)(now.tv_nsec - start->tv_nsec) / 1e9;
 }
 
 static bool header_is(const char *header, const char *name)
@@ -130,6 +130,10 @@ static size_t receive_header(char *data, size_t size, size_t count, void *contex
     if (length > 11 && request->use_cookies && data[10] == ':' &&
         ascii_equal(data, "Set-Cookie", 10)) cookies_changed();
     if (length >= sizeof(line)) {
+        if (ascii_equal(data, "Content-Disposition:", 20) || ascii_equal(data, "Content-Type:", 13)) {
+            request->error = "response metadata exceeds header limit";
+            return 0;
+        }
         return length;
     }
     memcpy(line, data, length);
@@ -140,8 +144,16 @@ static size_t receive_header(char *data, size_t size, size_t count, void *contex
         request->type[0] = 0;
 
     } else if (header_is(line, "Content-Type")) {
+        if (length >= sizeof(request->type)) {
+            request->error = "response metadata exceeds header limit";
+            return 0;
+        }
         copy_header(request->type, sizeof(request->type), line);
     } else if (header_is(line, "Content-Disposition")) {
+        if (length >= sizeof(request->response.meta.disposition)) {
+            request->error = "response metadata exceeds header limit";
+            return 0;
+        }
         copy_header(request->response.meta.disposition, sizeof(request->response.meta.disposition), line);
     } else if (header_is(line, "Content-Length")) {
         copy_header(request->response.meta.declared_length,
@@ -182,6 +194,11 @@ static size_t receive_body(char *data, size_t size, size_t count, void *context)
     size_t length = size * count;
     long status = request->response.meta.status;
     if (status < 200 || status >= 300) {
+        if (length > HTTP_MAX_BODY - request->discarded) {
+            request->error = "discarded response data exceeds the 8 MiB limit";
+            return 0;
+        }
+        request->discarded += length;
         return length;
     }
     if (request->options.sink) {
@@ -302,6 +319,7 @@ static void detach(struct http_request *request)
     curl_easy_cleanup(request->easy);
     request->easy = NULL;
     if (request->use_cookies) {
+        if (!cookies_available()) cookies_clear();
         cookies_check_limits();
     }
 }
@@ -372,6 +390,11 @@ static enum http_result redirect(struct http_request *request, const char *locat
     if (!same && (request->options.sensitive || request->post || request->username)) {
         free(url);
         snprintf(error, HTTP_ERROR_SIZE, "cross-origin redirect blocked for sensitive request");
+        return HTTP_FAILED;
+    }
+    if (url_https(request->url) && !url_https(url)) {
+        secure_free(url);
+        snprintf(error, HTTP_ERROR_SIZE, "HTTPS downgrade redirect blocked");
         return HTTP_FAILED;
     }
     if (request->redirects >= (unsigned)max_redirects) {

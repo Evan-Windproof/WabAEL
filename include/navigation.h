@@ -66,7 +66,7 @@ struct navigation {
     char *offer;
     struct http_metadata offer_meta;
     unsigned auth_attempts;
-    struct page_information information;
+    struct page_information *information;
 };
 
 const struct history_entry *navigation_entry(const struct navigation *nav);

@@ -196,6 +196,11 @@ class Session:
                 if predicate(self.screen):
                     return
             if self.process.poll() is not None:
+                # A short-lived dump can write and exit between select and poll.
+                while self.drain(0):
+                    pass
+                if predicate(self.screen):
+                    return
                 break
         raise AssertionError(f"Unexpected screen:\n{self.screen.text()}")
 
@@ -289,7 +294,7 @@ class TuiTests(unittest.TestCase):
             self.assertEqual(ui.screen.styles("[1]"), {(37, False)})
             self.assertEqual(ui.screen.styles("linked words"), {(36, False)})
             self.assertEqual(ui.screen.styles("multiple lines"), {(36, False)})
-            self.assertEqual(ui.screen.styles("0.6.0-dev"), {(37, False)})
+            self.assertEqual(ui.screen.styles("0.7.0-dev"), {(37, False)})
             self.assertIn("cafe\u0301", ui.screen.text())
 
             ui.key(b"\x1bOA")  # Up at the top

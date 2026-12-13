@@ -1,4 +1,5 @@
 #include "search.h"
+#include "profile.h"
 #include "url.h"
 #include "utils.h"
 
@@ -70,7 +71,10 @@ bool search_set_provider(struct search_provider *provider, const char *url_templ
     if (!build_url(url_template, "test", &probe)) {
         return false;
     }
-    free(probe);
+    char *clean = profile_url(probe, false);
+    secure_free(probe);
+    if (!clean) return false;
+    free(clean);
     *provider = (struct search_provider){"Custom search", url_template};
     return true;
 }

@@ -1,4 +1,5 @@
 #include "render.h"
+#include "profile.h"
 #include "url.h"
 #include "utils.h"
 
@@ -261,6 +262,12 @@ static enum url_status link_url(const struct renderer *render, const xmlNode *no
     }
     enum url_status status = url_resolve(render->base, (const char *)href, resolved);
     xmlFree(href);
+    if (status == URL_OK && strchr(*resolved, '@')) {
+        char *clean = profile_url(*resolved, true);
+        secure_free(*resolved);
+        *resolved = clean;
+        if (!clean) return URL_INVALID;
+    }
     return status;
 }
 
@@ -760,6 +767,10 @@ bool render_html(FILE *output, struct rendered_page *page,
         separate(&render, 2);
     }
     walk(&render, root, 0, false);
+    if (page && page->forms && page->forms->limited) {
+        separate(&render, 1);
+        literal(&render, "[Form resource limit reached. Submission disabled.]");
+    }
     if (page) forms_clear_nodes(page->forms);
     position_anchors(&render);
     write_links(&render);

@@ -13,11 +13,16 @@ static bool http_scheme(const char *scheme, size_t length)
 
 static bool has_control(const char *text)
 {
-    for (; *text; ++text) {
-        unsigned char byte = (unsigned char)*text;
-        if (byte < 0x20 || byte == 0x7f) {
+    const unsigned char *cursor = (const unsigned char *)text;
+    size_t remaining = strlen(text);
+    while (remaining) {
+        uint32_t point;
+        size_t length = utf8_decode(cursor, remaining, &point);
+        if (!length || point < 0x20 || (point >= 0x7f && point <= 0x9f) || bidi_control(point)) {
             return true;
         }
+        cursor += length;
+        remaining -= length;
     }
     return false;
 }
@@ -89,6 +94,7 @@ enum url_status url_from_argument(const char *argument, char **result)
 enum url_status url_resolve(const char *base, const char *reference, char **result)
 {
     *result = NULL;
+    if (strlen(base) > URL_MAX_LENGTH || has_control(base)) return URL_INVALID;
     while (text_space((unsigned char)*reference)) {
         ++reference;
     }
@@ -181,7 +187,14 @@ bool url_same_document(const char *left, const char *right)
 
 bool url_https(const char *url)
 {
-    return strlen(url) >= 8 && ascii_equal(url, "https://", 8);
+    CURLU *parsed = curl_url();
+    char *scheme = NULL;
+    bool secure = parsed && curl_url_set(parsed, CURLUPART_URL, url, 0) == CURLUE_OK &&
+                  curl_url_get(parsed, CURLUPART_SCHEME, &scheme, 0) == CURLUE_OK &&
+                  strlen(scheme) == 5 && ascii_equal(scheme, "https", 5);
+    curl_free(scheme);
+    curl_url_cleanup(parsed);
+    return secure;
 }
 
 static bool origin_part(CURLU *a, CURLU *b, CURLUPart part, unsigned flags)

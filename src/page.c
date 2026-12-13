@@ -79,8 +79,24 @@ struct browser_page *page_create(struct http_response *response, char error[HTTP
 size_t page_memory(const struct browser_page *page)
 {
     const struct rendered_page *doc = &page->document;
-    size_t forms = doc->forms ? doc->forms->bytes * 2 +
-                   doc->forms->control_count * (sizeof(struct form_control) + FORM_VALUE_LIMIT) : 0;
+    /* Reserve edit growth up front so a keystroke cannot exceed the page budget. */
+    size_t forms = 0;
+    if (doc->forms) {
+        forms = sizeof(*doc->forms) + doc->forms->bytes +
+                doc->forms->item_capacity * sizeof(struct html_form) +
+                doc->forms->control_capacity * sizeof(struct form_control);
+        for (size_t i = 0; i < doc->forms->count; ++i) {
+            const char *url = doc->forms->items[i].url;
+            if (url) forms += strlen(url) + 1;
+        }
+        for (size_t i = 0; i < doc->forms->control_count; ++i) {
+            const struct form_control *control = &doc->forms->controls[i];
+            bool editable = control->type == CONTROL_TEXT || control->type == CONTROL_NUMBER ||
+                            control->type == CONTROL_PASSWORD || control->type == CONTROL_AREA;
+            if (editable) forms += FORM_VALUE_LIMIT + 1;
+            else if (control->initial) forms += strlen(control->initial) + 1;
+        }
+    }
     return forms + sizeof(*page) + (page->url ? strlen(page->url) + 1 : 0) +
            doc->text_capacity + doc->span_capacity * sizeof(*doc->spans) +
            doc->link_capacity * sizeof(*doc->links) + doc->link_bytes +
@@ -90,7 +106,7 @@ size_t page_memory(const struct browser_page *page)
 void page_free(struct browser_page *page)
 {
     if (page) {
-        free(page->url);
+        secure_free(page->url);
         rendered_page_free(&page->document);
         free(page);
     }

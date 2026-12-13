@@ -37,9 +37,10 @@ static bool has(const xmlNode *node, const char *key)
 static char *bounded(struct forms *forms, xmlChar *value, size_t limit)
 {
     size_t size = value ? strlen((const char *)value) : 0;
-    if (size > limit || size + 1 > MODEL_BYTES - forms->bytes) {
+    if (size > limit || forms->bytes >= MODEL_BYTES || size + 1 > MODEL_BYTES - forms->bytes) {
         forms->limited = true;
-        size = 0;
+        xmlFree(value);
+        return NULL;
     }
     char *copy = copy_string(size ? (const char *)value : "");
     if (!copy) {
@@ -195,7 +196,7 @@ static void defaults_select(struct form_control *control)
 
 static void add_control(struct forms *forms, const xmlNode *node, size_t owner, bool hidden)
 {
-    if (forms->control_count == CONTROL_COUNT) {
+    if (forms->limited || forms->control_count == CONTROL_COUNT) {
         forms->limited = true;
         return;
     }
@@ -228,6 +229,7 @@ static void add_control(struct forms *forms, const xmlNode *node, size_t owner, 
         control->initial = bounded(forms, NULL, 0);
     } else if ((control->type == CONTROL_CHECK || control->type == CONTROL_RADIO) && !has(node, "value")) {
         control->initial = copy_string("on");
+        forms->bytes += 3;
     } else {
         control->initial = attr(forms, node, "value", FORM_VALUE_LIMIT);
     }
@@ -235,7 +237,7 @@ static void add_control(struct forms *forms, const xmlNode *node, size_t owner, 
     if (!control->value) forms->limited = true;
     if (control->type == CONTROL_SELECT) {
         size_t bytes = FORM_OPTION_LIMIT * sizeof(*control->options);
-        if (bytes <= MODEL_BYTES - forms->bytes) {
+        if (forms->bytes <= MODEL_BYTES && bytes <= MODEL_BYTES - forms->bytes) {
             control->options = calloc(FORM_OPTION_LIMIT, sizeof(*control->options));
         }
         if (control->options) {
@@ -333,18 +335,26 @@ struct forms *forms_parse(const xmlNode *root, const char *base, const char *eff
     }
     collect_forms(forms, root, base, effective, 0);
     collect_controls(forms, root, NO_OWNER, false, 0);
-    labels(forms, root, 0);
+    if (forms->control_count && !forms->limited) labels(forms, root, 0);
     if (!forms->count && !forms->control_count && !forms->limited) {
         forms_free(forms);
         return NULL;
     }
+    forms->item_capacity = FORM_COUNT;
+    forms->control_capacity = CONTROL_COUNT;
     if (forms->count) {
         struct html_form *fit = realloc(forms->items, forms->count * sizeof(*forms->items));
-        if (fit) forms->items = fit;
+        if (fit) {
+            forms->items = fit;
+            forms->item_capacity = forms->count;
+        }
     }
     if (forms->control_count) {
         struct form_control *fit = realloc(forms->controls, forms->control_count * sizeof(*forms->controls));
-        if (fit) forms->controls = fit;
+        if (fit) {
+            forms->controls = fit;
+            forms->control_capacity = forms->control_count;
+        }
     }
     return forms;
 }
@@ -382,7 +392,7 @@ void forms_free(struct forms *forms)
     if (!forms) return;
     for (size_t i = 0; i < forms->count; ++i) {
         free(forms->items[i].id);
-        free(forms->items[i].url);
+        secure_free(forms->items[i].url);
     }
     for (size_t i = 0; i < forms->control_count; ++i) {
         struct form_control *control = &forms->controls[i];
@@ -550,8 +560,12 @@ limit:
 bool form_prepare(const struct forms *forms, size_t index, const char *source,
                   struct form_submission *submit, char error[HTTP_ERROR_SIZE])
 {
-    const struct form_control *button = &forms->controls[index];
     *submit = (struct form_submission){0};
+    if (!forms || index >= forms->control_count) {
+        snprintf(error, HTTP_ERROR_SIZE, "Submit button is unavailable");
+        return false;
+    }
+    const struct form_control *button = &forms->controls[index];
     if (button->type != CONTROL_SUBMIT || button->disabled || button->owner >= forms->count) {
         snprintf(error, HTTP_ERROR_SIZE, "Submit button is unavailable");
         return false;
@@ -567,9 +581,13 @@ bool form_prepare(const struct forms *forms, size_t index, const char *source,
         return false;
     }
     char *data = calloc(PAIR_BYTES + 1, 1);
+    if (!data) {
+        secure_free(url);
+        snprintf(error, HTTP_ERROR_SIZE, "Unable to allocate form data");
+        return false;
+    }
     bool sensitive = false;
-    bool ok = data && fields(forms, index, data, &sensitive, error);
-    if (!data) snprintf(error, HTTP_ERROR_SIZE, "Unable to allocate form data");
+    bool ok = fields(forms, index, data, &sensitive, error);
     if (ok && sensitive && (!form->post || !url_https(url))) {
         snprintf(error, HTTP_ERROR_SIZE, "%s", form->post ? "Passwords require HTTPS" :
                  "Password submission via GET blocked: it would place credentials in the URL");
@@ -584,8 +602,8 @@ bool form_prepare(const struct forms *forms, size_t index, const char *source,
             memcpy(target, url, prefix);
             target[prefix] = '?';
             size_t encoded_length = strlen(data);
-            memcpy(target + prefix + 1, data, encoded_length);
-            strcpy(target + prefix + 1 + encoded_length, fragment ? fragment : "");
+            strcpy(target + prefix + 1, data);
+            if (fragment) strcpy(target + prefix + 1 + encoded_length, fragment);
             secure_free(url);
             url = target;
         } else {
@@ -594,15 +612,19 @@ bool form_prepare(const struct forms *forms, size_t index, const char *source,
         }
     }
     if (ok) {
-        *submit = (struct form_submission){url, form->post ? data : NULL, form->post,
-                   !url_same_origin(source, url), url_https(source) && !url_https(url)};
+        submit->url = url;
+        submit->cross_origin = !url_same_origin(source, url);
+        submit->downgrade = url_https(source) && !url_https(url);
+        if (form->post) {
+            submit->post = true;
+            submit->body = data;
+            return true;
+        }
     } else {
         secure_free(url);
     }
-    if (data && (!ok || !form->post)) {
-        secure_clear(data, PAIR_BYTES + 1);
-        free(data);
-    }
+    secure_clear(data, PAIR_BYTES + 1);
+    free(data);
     return ok;
 }
 

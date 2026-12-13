@@ -114,6 +114,31 @@ static void find_checks(void)
     find_free(&find);
 }
 
+static void boundary_checks(void)
+{
+    uint32_t point;
+    assert(!utf8_decode(NULL, 0, &point));
+    struct text_input input;
+    input_set(&input, "中文\u202Ereport\u2069");
+    assert(!strcmp(input.text, "中文report"));
+    assert(!input_insert(&input, L'\u200e', INPUT_LIMIT));
+    char *url = NULL;
+    assert(url_from_argument("https://example.org/\u202Efile", &url) == URL_INVALID);
+    assert(!url_https("https://"));
+    assert(url_https("HTTPS://example.org"));
+    struct browser_config config;
+    config_defaults(&config);
+    assert(!config_set(&config, CFG_HOME, "https://user:pass@example.org"));
+    assert(!config_set(&config, CFG_SEARCH, "https://user:pass@example.org/?q={query}"));
+    struct form_submission submission;
+    char error[HTTP_ERROR_SIZE];
+    assert(!form_prepare(NULL, 0, "", &submission, error));
+    char path[STORAGE_PATH];
+    assert(config_set(&config, CFG_DOWNLOAD_DIR, "/tmp"));
+    assert(download_path(&config, "https://example.org/report", "attachment; filename*=UTF-8''%E2%80%AEfile", path));
+    assert(!strcmp(path, "/tmp/report"));
+}
+
 static void tabs_checks(void)
 {
     struct browser_tabs tabs = {.width = 80, .store.provider = &search_default};
@@ -145,6 +170,7 @@ int main(void)
 {
     layout_locale();
     assert(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
+    boundary_checks();
     search_checks();
     input_checks();
     paste_checks();

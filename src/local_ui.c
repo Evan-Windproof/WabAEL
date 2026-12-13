@@ -252,7 +252,7 @@ void local_submit(struct local_interaction *ui, struct navigation *nav, const ch
         navigation_refresh_local(nav);
         return;
     case LOCAL_COOKIES: {
-        bool ok = cookies_clear();
+        ok = cookies_clear();
         navigation_sync_cookies(nav->store);
         refresh_note(nav, ok ? "Session cookies cleared" : "Unable to clear session cookies", !ok);
         return;

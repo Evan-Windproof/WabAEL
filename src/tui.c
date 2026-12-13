@@ -45,7 +45,7 @@ struct view {
     struct form_submission submission;
     size_t control, option;
     bool choices[FORM_OPTION_LIMIT];
-    char web_prompt[STORAGE_PATH + 96], download_path[STORAGE_PATH];
+    char web_prompt[URL_MAX_LENGTH + 96], download_path[STORAGE_PATH];
     char *download_url;
     char username[513];
     char number[NUMBER_DIGITS + 1];
@@ -834,7 +834,7 @@ static void form_activate(struct view *view, struct navigation *nav, size_t numb
         view->editor.max_units = control->limit;
         snprintf(view->web_prompt, sizeof(view->web_prompt), "%s:",
                  control->type == CONTROL_PASSWORD ? "Password" :
-                 control->label && *control->label ? control->label : *control->name ?
+                 control->label && *control->label ? control->label : control->name && *control->name ?
                  control->name : "Field");
         break;
     default:
@@ -849,6 +849,10 @@ static void auth_editor(struct view *view, struct navigation *nav)
     clear_web_edit(view);
     unsigned origin = 8;
     origin += (unsigned)strcspn(nav->offer + origin, "/?#");
+    if (view->width < 2 || origin + sizeof("Username: ") > (unsigned)view->width / 2) {
+        navigation_message(nav, "Widen the terminal to verify the authentication origin", true);
+        return;
+    }
     snprintf(view->web_prompt, sizeof(view->web_prompt), "Username: %.*s (%s)", (int)origin,
              nav->offer, nav->offer_meta.realm);
     view->mode = AUTH_USER;
@@ -872,6 +876,7 @@ static void submit_web_edit(struct view *view, struct navigation *nav)
         snprintf(view->web_prompt, sizeof(view->web_prompt), "Password:");
         view->mode = AUTH_PASSWORD;
     } else if (view->mode == AUTH_PASSWORD) {
+        if (!nav->offer || small(view)) return;
         ++nav->auth_attempts;
         navigation_request(nav, nav->offer, &(struct http_options){.session = true, .sensitive = true,
                            .username = view->username, .password = value});
@@ -990,6 +995,18 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
         return edit_key(view, tab, key, special);
     }
     if (view->mode == FORM_CONFIRM || view->mode == DOWNLOAD_CONFIRM || view->mode == REFRESH_CONFIRM) {
+        if (small(view) && key != 27) return true;
+        if (view->mode == FORM_CONFIRM && (key == 'y' || key == 'Y')) {
+            const char *url = view->submission.url;
+            const char *host = strstr(url, "://");
+            const char *prefix = strstr(view->web_prompt, url_https(url) ? "https://" : "http://");
+            if (!host || !prefix || (size_t)(prefix - view->web_prompt) + (size_t)(host + 3 - url) +
+                strcspn(host + 3, "/?#") >= (size_t)view->width) {
+                clear_web_edit(view);
+                navigation_message(nav, "Widen the terminal to verify the submission origin", true);
+                return true;
+            }
+        }
         if (key == 'y' || key == 'Y') {
             if (view->mode == DOWNLOAD_CONFIRM) {
                 start_download(view, nav);
@@ -998,7 +1015,7 @@ static bool handle_key(struct view *view, struct browser_tabs *tabs, int key, bo
                 clear_web_edit(view);
             } else {
                 struct form_submission *form = &view->submission;
-                navigation_request(nav, form->url, &(struct http_options){.session = true, .sensitive = true,
+                navigation_request(nav, form->url, &(struct http_options){.session = !form->cross_origin, .sensitive = true,
                     .post = form->body, .post_length = form->body ? strlen(form->body) : 0});
                 if (nav->pending.request) forms_clear_passwords(nav->page->document.forms);
                 clear_web_edit(view);

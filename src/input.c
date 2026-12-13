@@ -87,7 +87,7 @@ bool input_newline(struct text_input *input, size_t limit)
 
 static bool printable(wchar_t character)
 {
-    return character >= 0x20 && !(character >= 0x7f && character <= 0x9f) &&
+    return character >= 0x20 && !bidi_control((uint32_t)character) && !(character >= 0x7f && character <= 0x9f) &&
            wcwidth(character) >= 0;
 }
 

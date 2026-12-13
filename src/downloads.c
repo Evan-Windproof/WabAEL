@@ -161,6 +161,7 @@ static void finish(struct downloads *downloads, enum download_status status, con
     downloads->request = NULL;
     if (downloads->file >= 0) close(downloads->file);
     if (*downloads->temporary) unlinkat(downloads->directory, downloads->temporary, 0);
+    if (status == DOWNLOAD_COMPLETE) (void)fsync(downloads->directory);
     close(downloads->directory);
     downloads->directory = downloads->file = -1;
     downloads->temporary[0] = 0;
@@ -207,7 +208,8 @@ bool download_start(struct downloads *downloads, const struct browser_config *co
     const char *name = strrchr(path, '/');
     char *clean = profile_url(url, false);
     char *destination = copy_string(path);
-    if (!name || !filename(name + 1) || !clean || !destination) {
+    if (!name || !filename(name + 1) || !clean || !destination ||
+        !utf8_valid((const unsigned char *)path, strlen(path))) {
         secure_free(clean);
         free(destination);
         snprintf(error, HTTP_ERROR_SIZE, "Invalid download URL or filename");
@@ -229,7 +231,7 @@ bool download_start(struct downloads *downloads, const struct browser_config *co
     if (downloads->count == DOWNLOAD_TASK_LIMIT) record_free(&downloads->tasks[--downloads->count]);
     memmove(&downloads->tasks[1], &downloads->tasks[0], downloads->count++ * sizeof(downloads->tasks[0]));
     downloads->tasks[0] = (struct download_task){.url = clean, .path = destination,
-                                                   .retryable = !cookies_count()};
+                                                   .retryable = !cookies_count() && !strpbrk(clean, "?#")};
     downloads->directory = parent;
     downloads->file = -1;
     strcpy(downloads->leaf, leaf);
@@ -268,14 +270,14 @@ bool download_update(struct downloads *downloads)
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     task->seconds = (double)(now.tv_sec - downloads->started.tv_sec) +
-                    (now.tv_nsec - downloads->started.tv_nsec) / 1e9;
+                    (double)(now.tv_nsec - downloads->started.tv_nsec) / 1e9;
     char error[HTTP_ERROR_SIZE];
     struct http_response response = {0};
     enum http_result result = http_update(downloads->request, &response, error);
     if (result != HTTP_DONE) task->expected = http_expected(downloads->request);
     if (result == HTTP_PENDING && task->expected <= downloads->limit) {
         double frame = (double)(now.tv_sec - downloads->refreshed.tv_sec) +
-                       (now.tv_nsec - downloads->refreshed.tv_nsec) / 1e9;
+                       (double)(now.tv_nsec - downloads->refreshed.tv_nsec) / 1e9;
         if (frame < 0.25) return false;
         downloads->refreshed = now;
         return true;
