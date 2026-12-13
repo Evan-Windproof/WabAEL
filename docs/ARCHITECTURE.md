@@ -1,90 +1,112 @@
 # WabAEL Architecture
 
-WabAEL is a single-view C17 browser. libcurl handles transfers and URLs,
-libxml2 parses HTML, and ncursesw draws the interactive view.
+WabAEL uses C17, libcurl for HTTP and URLs, libxml2 for HTML, and
+ncursesw for the terminal interface.
 
 ```text
-CLI → HTTP(S) transfer → response → semantic rendering
-                                   ├─ stdout in dump mode
-                                   └─ document, links, and anchors
-                                        ↓
-                                      navigation ↔ session history and cache
-                                        ↓
-                                     Unicode layout → ncursesw
+CLI or address editor → validated URL or provider query → HTTP(S)
+                                                           ↓
+Local home ─────────────────────────────────────→ rendered document
+                                                           ↓
+Tabs ↔ navigation/history ↔ shared cache ← document, links, anchors
+                                                           ↓
+                                             find and layout → terminal
 ```
 
 ## Modules and ownership
 
 | Module | Responsibility and ownership |
 | --- | --- |
-| `main.c` | Validates CLI input, chooses dump or interactive mode, and initializes the libraries. |
-| `url.c` | Resolves HTTP(S) URLs and compares document URLs with fragments removed. Callers free normalized URLs with `free`. |
-| `http.c` | Owns the easy handle, optional multi handle, decoded body, and response metadata until completion. Successful consumers take ownership of the response. |
-| `html.c` | Owns a temporary parser and returns the DOM and any resolved base URL. |
-| `render.c` | Streams dump output or creates an immutable UTF-8 document with style spans, links, and anchor offsets. The document owns its text and copied metadata. |
-| `page.c` | Selects the renderer by media type. The page owns the rendered document, effective URL, and HTTP metadata. Frees the DOM before returning. |
-| `navigation.c` | Owns the active page, history, inactive-document cache, pending request, and current layout. |
-| `cache.c` | Owns inactive page snapshots. Taking an entry transfers ownership to the caller. |
-| `layout.c` | Computes visual rows and scroll bounds from a borrowed document. A layout owns its byte-offset row array. |
-| `tui.c` | Owns the ncurses session, keyboard state, and viewport geometry. |
-| `theme.c`, `utils.c` | Provide terminal colors, fallback attributes, UTF-8 decoding, and control-character filtering. |
+| `main.c` | Parses options, initializes libraries, and selects interactive or dump mode. |
+| `input.c` | Edits a bounded UTF-8 buffer at code-point boundaries. One editor belongs to the terminal view. |
+| `search.c` | Classifies addresses, validates session provider templates, and percent-encodes explicit submissions. Provider templates borrow a static or argv string and own no persistent data. |
+| `home.c` | Builds a local page with the same owned document representation as a network page. |
+| `http.c`, `url.c` | Validate HTTP(S), handle transfers, normalize targets, and return owned responses and URLs. |
+| `html.c`, `render.c`, `page.c` | Parse HTML and create immutable UTF-8 text, styles, links, and anchor offsets. Release the raw transfer body and DOM after rendering. |
+| `tabs.c` | Owns tab objects, shared cache and resource counters. Each tab owns independent navigation and find state. |
+| `navigation.c` | Owns tab history entries, pending URL and transfer, and the active document and layout while the tab is visible. |
+| `cache.c` | Owns inactive snapshots and accounts for their allocations. Taking a snapshot transfers ownership to the caller. |
+| `find.c`, `layout.c` | Borrow document text and own any match and visual row arrays. |
+| `tui.c`, `theme.c` | Handle modes, keyboard events, drawing, colors, and terminal restoration. |
 
-## Document model and layout
+## Tab lifecycle and request ownership
 
-Rendered spans carry style flags and a page-local link ID where applicable.
-Each link record owns a resolved HTTP(S) URL and the byte offset of its first
-visible text. The same ID styles the link text, marker, and footer entry.
-When a link wraps, each visual row still refers to spans from the same
-document. Bracketed numbers in ordinary text carry no link ID.
+Each tab receives a monotonically increasing ID. Display numbers are
+positions in the tab strip and may change when a tab closes. Each tab
+has its own history cursor, entries, logical reading position, selected
+link, find query, and pending-navigation metadata. Closing a tab frees
+its history, matches, and any documents unique to it. Closing the last
+tab creates a new home tab.
 
-Anchor records store HTML element IDs or legacy anchor names with logical
-byte offsets. Same-document navigation resolves the fragment locally and
-builds a new history entry pointing at the same snapshot. An unknown
-same-document anchor leaves the view and history intact.
+The shared navigation store records the stable ID of the tab that owns
+the single libcurl multi transfer. The terminal waits via `pselect` on
+stdin, signals, transfer descriptors, and libcurl timers. Switching tabs
+leaves the owner running. Completion commits to that tab. A background
+result can move straight into the cache without building visual rows.
+Closing the owner or cancelling its request detaches the libcurl handle
+and clears the slot. Additional network commands return a busy message
+while the slot is in use. There is no queue of user requests.
 
-Layout uses `wcwidth` to measure character cells and groups common combining
-marks with their base character. It prefers word and CJK character boundaries
-and allows long unbroken text to wrap at glyph boundaries. Width changes
-recompute visual rows from the same text. The reading position is a logical
-byte offset, so it can be mapped back into the new rows without downloading
-or parsing the document again.
+A navigation transaction validates and renders the candidate before changing
+history. A failure preserves the earlier history entry and any available
+document. Back and Forward can activate a cached snapshot. A fresh request
+is used after cache eviction. Reload replaces its entry and bypasses the
+cache. Fragment visits can share a snapshot, and opening a new page from
+an earlier entry clears the forward branch.
 
-## Navigation, history, and cache
+## Cache and resource limits
 
-A navigation transaction keeps the current page active while a target loads.
-It commits only after the response passes the HTTP and media-type checks and
-the document, layout, and history metadata are ready. Network errors, failed
-rendering, and cancellation release the candidate and preserve the current
-entry. Reload bypasses the cache and replaces the current history entry.
-A successful new navigation after Back truncates the forward branch.
+At most 16 tabs each hold 32 history entries. History owns request and
+effective URLs, HTTP status, title, and logical position, and refers to
+a document by its globally unique snapshot ID. It borrows no cache
+pointers. The active document has one owner. An inactive rendered
+document is owned by the shared LRU, including a tab's current entry when
+that tab is inactive. Closing a tab removes snapshots referenced by its
+entries. Cache eviction leaves URL and reading position metadata intact.
 
-The 32 history entries hold request and final URLs, title, HTTP status,
-snapshot ID, and logical reading state. They never borrow pointers from
-the cache. The active page has one owner. When it becomes inactive, it can
-move into the cache if a history entry still references its snapshot ID.
-The cache retains up to eight inactive snapshots within 16 MiB and evicts
-the least recently active document first. Its accounting includes allocation
-capacities, links, anchor records and strings, URLs, and the page object.
-The current page and visual-row array are outside that budget. A cache miss
-refetches the recorded request URL and clamps the saved position to the
-available text.
+The LRU holds at most eight documents and 16 MiB. It counts the page
+object, text and array capacities, metadata, and copied strings. The
+current document, visual layout, cache, and reserved find data share a
+64 MiB resident budget. The cache trims to fit the remaining budget.
+A single candidate document and layout may temporarily coexist during
+a transactional update. The 24 MiB text, 8 MiB spans, 4 MiB link strings,
+2 MiB anchor strings, 16,384 link and anchor entries each, and 16 MiB
+layout bounds keep resident plus candidate document data below 128 MiB.
+These are application data bounds. Process RSS also includes libraries,
+ncurses, raw HTTP bodies, parsed DOMs and allocator overhead.
 
-## Requests and terminal events
+## Address editing, providers, and local home
 
-Dump mode performs one synchronous transfer using the same HTTP policy as the
-interactive mode. The terminal starts one libcurl multi transfer at a time.
-The event loop uses `pselect` to wait for terminal input, signals, libcurl
-descriptors, or the next transfer timer. It redraws when visible state
-changes. Esc, quit, and handled termination signals detach and free the
-active transfer, and quit restores the cursor and terminal modes.
+The terminal keeps one editor in an explicit browsing, address, find, or
+number mode. Loading is owned by the corresponding tab. Modal editor
+keys never invoke browse actions. The editor uses UTF-8 byte offsets
+and terminal display columns for scrolling. Bracketed paste inserts
+text, normalizes line breaks to spaces, and rejects control keystrokes.
+Navigation starts on Enter and cancellation discards the buffer.
 
-libcurl restricts the initial request and redirects to HTTP and HTTPS,
-validates certificates and hostnames, limits redirects to ten, and caps
-decoded bodies at 8 MiB. The connection and full request timeouts are ten
-and thirty seconds respectively. The HTML parser rejects external entities
-and limits renderer traversal depth. Interactive text, span, link, anchor,
-and row buffers all have explicit allocation limits.
+The classifier recognizes explicit HTTP(S) URLs, domains, IPv4 and
+bracketed IPv6 literals, and localhost. An omitted scheme uses HTTPS.
+Other words become a query, and `? ` forces a query. An unsupported
+scheme fails locally. The provider template permits its sole placeholder
+only inside a query value and validates the final HTTP(S) URL. The query
+can change the query value without changing the scheme or authority.
 
-Page text and URLs pass through the shared terminal filter before ncurses
-draws them. No page triggers downloads of embedded content. History, cache,
-and request state are released on exit.
+The local page is generated in `home.c`. Only built-in actions can enter
+it. Its protocol is rejected by address navigation, link extraction,
+and the HTTP layer.
+
+## Find and terminal safety
+
+Find scans rendered UTF-8 text using a code-point prefix table and locale
+lowercasing, and stores up to 4,096 nonoverlapping byte ranges per tab.
+The renderer styles those ranges wherever they intersect visible glyphs.
+Wrapping and resize change visual rows but do not change match offsets.
+When an evicted document is fetched again, the query is rerun on the new
+snapshot and the match index is restored if it still exists.
+
+The browser keeps TLS chain and hostname validation, protocol and redirect
+restrictions, and the 8 MiB decoded response cap. The HTML parser rejects
+external entities and the renderer bounds DOM traversal and metadata.
+Page text and URLs pass through the shared terminal control filter before
+drawing. The browser never fetches embedded resources or persists
+session browsing data.

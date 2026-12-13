@@ -13,6 +13,7 @@ import sys
 import tempfile
 from threading import Event, Thread
 import unittest
+from urllib.parse import parse_qs, urlsplit
 
 BINARY = Path(sys.argv.pop(1)).resolve()
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -47,6 +48,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif self.path.startswith("/nav/"):
             self.navigation_fixture()
+        elif self.path.startswith("/browse/"):
+            self.browsing_fixture()
         elif self.path == "/file-redirect":
             self.reply(b"", "text/plain", status=302, Location="file:///etc/hostname")
         elif self.path == "/pages/deep/index.html":
@@ -161,6 +164,29 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.reply(b"Failed destination", "text/plain", status=404)
 
+    def browsing_fixture(self):
+        address = urlsplit(self.path)
+        if address.path == "/browse/reading":
+            self.fixture("browsing.html")
+        elif address.path == "/browse/search":
+            query = parse_qs(address.query).get("q", [""])[0]
+            if query == "unavailable":
+                self.reply(b"Search service temporarily unavailable", "text/plain", status=429)
+            else:
+                self.reply(b'<title>Search fixture</title><p><a href="/browse/reading">'
+                           b'Reading result</a></p>', "text/html")
+        elif address.path == "/browse/background":
+            self.server.background_started.set()
+            self.server.background_release.wait(5)
+            self.reply(b"<title>Async Result</title><p>Background document</p>", "text/html")
+        elif address.path.startswith("/browse/large/"):
+            name = address.path.rsplit("/", 1)[1]
+            visit = self.server.requests[self.path]
+            prefix = f"Large {name} visit {visit}\nSaved row\n".encode()
+            self.reply(prefix + b"text " * (900 * 1024), "text/plain")
+        else:
+            self.reply(b"Missing browsing destination", "text/plain", status=404)
+
     def fixture(self, filename):
         self.reply((FIXTURES / filename).read_bytes(), "text/html")
 
@@ -185,6 +211,8 @@ def start_server(test_case, tls_context=None):
     server.headers_seen = {}
     server.slow_started = Event()
     server.cancel_seen = Event()
+    server.background_started = Event()
+    server.background_release = Event()
     if tls_context is not None:
         server.socket = tls_context.wrap_socket(server.socket, server_side=True)
     thread = Thread(target=server.serve_forever, daemon=True)
@@ -226,9 +254,25 @@ class BrowserTests(unittest.TestCase):
         for flag in ("--help", "-h"):
             self.assertIn(b"Usage:", self.success(flag))
         for flag in ("--version", "-v"):
-            self.assertEqual(self.success(flag), b"WabAEL 0.3.0-dev\n")
+            self.assertEqual(self.success(flag), b"WabAEL 0.4.0-dev\n")
         self.assertIn(b"Usage:", self.run_browser().stderr)
         self.failure("--bad", b"Usage:")
+
+    def test_custom_search_arguments_and_noninteractive_home(self):
+        template = self.url + "/browse/search?q={query}"
+        result = self.run_browser("--dump", "--search-url", template, "--search", "中文 +&")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Reading result [1]", result.stdout)
+        self.assertGreater(self.server.requests["/browse/search?q=%E4%B8%AD%E6%96%87%20%2B%26"], 0)
+        self.assertNotIn(b"\x1b", result.stdout)
+
+        rejected = self.run_browser("--search-url", self.url + "/{query}", "--search", "test")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(b"invalid search URL template", rejected.stderr)
+        self.assertEqual(rejected.stdout, b"")
+        home = self.run_browser()
+        self.assertIn(b"Usage:", home.stderr)
+        self.assertEqual(home.stdout, b"")
 
     def test_structured_html_and_redirect_base(self):
         output = self.success(self.url + "/redirect").decode()
@@ -248,7 +292,7 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn("redirect body", output)
         self.assertEqual(self.server.requests["/asset"], 0)
         headers = self.server.headers_seen["/pages/deep/index.html"]
-        self.assertEqual(headers["User-Agent"], "WabAEL/0.3.0-dev")
+        self.assertEqual(headers["User-Agent"], "WabAEL/0.4.0-dev")
         self.assertIn("gzip", headers["Accept-Encoding"])
         self.assertIsNone(headers["Cookie"])
 

@@ -3,8 +3,19 @@
 
 #include "cache.h"
 #include "layout.h"
+#include "search.h"
 
 #define HISTORY_LIMIT 32u
+#define RESIDENT_BYTES (64u * 1024u * 1024u)
+#define FIND_RESERVE (1024u * 1024u)
+
+struct navigation_store {
+    struct page_cache cache;
+    uint64_t last_document;
+    uint64_t loading_tab;
+    size_t active_bytes;
+    const struct search_provider *provider;
+};
 
 struct reading_position {
     size_t offset;
@@ -34,21 +45,29 @@ struct navigation {
     struct history_entry history[HISTORY_LIMIT];
     size_t count;
     size_t current;
-    uint64_t last_id;
+    uint64_t tab_id;
+    struct navigation_store *store;
     struct browser_page *page;
-    struct page_cache cache;
     struct text_layout layout;
     unsigned width;
     struct pending_navigation pending;
     char message[HTTP_ERROR_SIZE];
     bool error;
     bool changed;
+    bool active;
+    bool needs_restore;
 };
 
 const struct history_entry *navigation_entry(const struct navigation *nav);
 struct reading_position *navigation_position(struct navigation *nav);
 void navigation_message(struct navigation *nav, const char *message, bool error);
 bool navigation_resize(struct navigation *nav, unsigned width);
+void navigation_activate(struct navigation *nav, unsigned width);
+void navigation_suspend(struct navigation *nav);
+void navigation_restore(struct navigation *nav);
+void navigation_home(struct navigation *nav);
+bool navigation_is_home(const struct navigation *nav);
+void navigation_open_url(struct navigation *nav, const char *target);
 void navigation_open_link(struct navigation *nav, size_t link);
 void navigation_travel(struct navigation *nav, bool forward);
 void navigation_reload(struct navigation *nav);

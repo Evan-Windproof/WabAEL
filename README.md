@@ -3,87 +3,134 @@
 **WabAEL — The Web, in its purest form.**
 
 WabAEL is an independent, lightweight, text-only terminal browser for Linux.
-It formats HTTP and HTTPS pages as readable text and lets you browse in a
-single terminal view. “Wab” comes from Web, and “AEL” comes from the first
-three letters of Aelthoren.
+It formats HTTP and HTTPS pages as readable text. “Wab” comes from Web,
+and “AEL” comes from the first three letters of Aelthoren.
 
-## Design Philosophy
+## Built-in Homepage
 
-WabAEL is Linux-first, text-only, and keyboard-first. Small C modules handle
-fetching, parsing, rendering, layout, and navigation. The client collects no
-telemetry, makes no automatic subresource requests, and keeps its browsing
-state in memory.
+Run `wabael` in an interactive terminal to open the local home page
+(`wabael://home`). Press Enter or Ctrl+L to start typing. Open it again
+with Alt+Home or `H`. New tabs start on the same home page. These pages
+are generated in memory and need no network access.
 
-## Navigation System
+## Interactive Address Bar
 
-When stdin and stdout are terminals, WabAEL opens the reader and shows
-loading progress while connecting. The interface displays the final URL,
-HTTP status, reading position, and a compact navigation bar. Content
-reflows with the terminal width. Windows smaller than 24 columns or seven
-rows show a resize prompt, with quit and cancellation still available.
+Ctrl+L opens the address editor. Ctrl+U clears the field so you can type or
+paste a replacement. The editor supports UTF-8, horizontal scrolling, and
+a visible cursor. Enter submits the field, and Esc restores the display
+of the current page.
 
-### Link Selection and Numbered Link Navigation
+Enter an HTTP(S) URL, domain, IP address, or `localhost` to navigate.
+An omitted scheme defaults to HTTPS. Enter `http://localhost:8080`
+explicitly for a local HTTP service. Ordinary words are sent as a
+search query. Use a question mark and space to force a search, for
+example `? example.com documentation`. Unsupported URL schemes and
+empty submissions produce a local error.
 
-Tab and Shift+Tab cycle through a page's links, including links outside the
-visible area. The selected link is highlighted through every wrapped line.
-Its resolved target appears beneath the text. Use Left and Right to page
-through longer targets in the preview. Enter follows the selected link.
+## Search Engine Integration
 
-To open a numbered link directly, type its number and press Enter. Backspace
-edits the number and Esc cancels it. Same-page fragments jump to an HTML
-`id` or legacy anchor `name` without another HTTP request.
+### DuckDuckGo Lite
 
-### Back, Forward, and Reload
+The default provider uses `https://lite.duckduckgo.com/lite/?q={query}`.
+Results use the same text renderer, link navigation, and history as other
+pages. Network failures and HTTP errors appear in the status area.
 
-Use `[` and `]` to move backward and forward. Alt+Left and Alt+Right also
-work with common terminal key encodings. History restores the logical reading
-position and selected link. Opening a different page after moving backward
-discards the forward branch. `r` reloads the current page from the network
-and updates its existing history entry.
+### Custom Search Provider
 
-### Session History and In-memory Cache
+The `--search-url` option replaces the provider for the current session.
+Specify an HTTP(S) URL with one `{query}` placeholder in a query parameter
+value. The browser percent-encodes the submitted UTF-8 query. The option
+also works with `--search` when starting from the shell.
 
-The current session keeps up to 32 history entries and caches up to eight
-inactive documents within a 16 MiB budget. The budget accounts for rendered
-text, styles, link and anchor records, and their strings. When a cached
-document is evicted, its history URL remains available for a fresh request.
-The current document and its layout are managed separately from the cache.
+```sh
+wabael --search-url 'https://search.example.org/search?q={query}'
+wabael --search 'operating system development'
+```
 
-### Request Cancellation
+## Tabbed Browsing
 
-Esc cancels the active request. The original page remains visible until the
-next page loads successfully. A failed or cancelled request keeps the
-previous page, reading position, and history available. Ctrl+C or Q quits
-and restores the terminal, including during a request.
+Each tab retains its page, URL, title, history, reading position, selected
+link, and find state. Closing the last tab opens a fresh home tab. The tab
+strip appears when more than one tab is open.
+
+There is one network transfer for the entire browser. Switching tabs lets
+that request finish in the background. Closing the requesting tab cancels
+it. While another tab is loading, an additional network action shows a
+busy message and can be retried after the current request. Failed or
+cancelled navigation preserves existing history and any previous page.
+
+The browser supports up to 16 tabs and 32 history entries per tab. The tabs
+share an LRU cache of eight inactive documents or 16 MiB, whichever is
+reached first. The active document, current layout, find state, and cache
+use a 64 MiB resident document-data budget. Transactional rendering and
+layout may temporarily add a bounded candidate. Evicted documents keep
+their history and are fetched again when needed.
+
+## Find in Page
+
+Press `/` or Ctrl+F to search the rendered text. The search uses the
+document's logical text, so a phrase can match across a visual line wrap.
+The current match is shown in reverse video and other visible matches are
+underlined. Use `n` or `N` to cycle through matches. The query and current
+match survive resize and tab switches. Find runs locally.
+
+## Navigation and Dump Mode
+
+Tab and Shift+Tab cycle through links. Enter opens the selected link. You
+can also type a link number and press Enter, or use Shift+Enter or `T`
+to open the selected link in a new tab. A same-page fragment can jump to
+an HTML ID or legacy anchor without another request. Reload updates the
+current history entry. Opening a new destination after going back drops
+the forward branch.
+
+Pass `--dump` or `-d` to print a single page and its numbered links to
+stdout. Dump mode also applies when stdin or stdout is redirected.
+Diagnostics go to stderr. Running without a URL or query outside a
+terminal prints usage.
 
 ### Keyboard Shortcuts
 
 | Keys | Action |
 | --- | --- |
+| Ctrl+L, Enter on Home | Focus the address field |
+| Enter, Esc in an editor | Submit or cancel input |
+| Left / Right in an editor | Move by one character |
+| Home / Ctrl+A, End / Ctrl+E in an editor | Move to start or end |
+| Backspace, Delete in an editor | Remove the previous or next character |
+| Ctrl+U, Ctrl+W in an editor | Clear the field or delete the previous word |
+| Alt+Home / `H` | Open the built-in home page |
+| Ctrl+T / `t`, Ctrl+W / `x` | Open or close a tab |
+| Ctrl+Tab / `}`, Ctrl+Shift+Tab / `{` | Select the next or previous tab |
+| Alt+1–9 | Select a tab by number |
+| Shift+Enter / `T` | Open the selected link in a new tab |
+| `/` / Ctrl+F, `n` / `N` | Start find, then move to the next or previous match |
 | Tab, Shift+Tab | Select the next or previous link |
 | Enter | Open the selected or numbered link |
 | `0`–`9`, Backspace | Enter or edit a link number |
-| Left, Right | Page through a long selected URL |
-| Esc | Cancel link selection, number entry, or the current request |
+| Left, Right with a link selected | Page through the link's URL preview |
+| Esc | Cancel input, the current request, find, or link selection |
 | Alt+Left / `[`, Alt+Right / `]` | Go back or forward |
 | `r` / `R` | Reload |
-| Up / `k`, Down / `j` | Scroll up or down one line |
-| Page Up / `b`, Page Down / Space | Scroll up or down one page |
+| Up / `k`, Down / `j` | Scroll one line |
+| Page Up / `b`, Page Down / Space | Scroll one page |
 | Home / `g`, End / `G` | Move to the top or bottom |
-| `q`, `Q`, Ctrl+C | Quit and restore the terminal |
+| `q`, `Q` in browsing, Ctrl+C | Quit and restore the terminal |
 
-## Dump Mode
+## Privacy
 
-Pass `--dump` or `-d` to print one page and its numbered links to stdout.
-WabAEL automatically uses dump mode when stdin or stdout is redirected.
-Diagnostics go to stderr.
+An explicit DuckDuckGo search sends the submitted keywords to DuckDuckGo.
+A custom provider receives the queries sent to it. Third-party services
+can see the requests they receive. Address editing sends no suggestions,
+and failed URL visits produce an error without generating a search.
+WabAEL collects no telemetry and does not persist browsing history,
+queries, cookies, or cached pages.
 
-## Dependencies
+## Dependencies, Build, and Usage
 
 - Runtime and development libraries: libcurl 7.62 or later, libxml2 2.9 or
-  later, ncursesw, and a terminfo database. HTTPS uses the system CA store.
+  later, ncursesw, and terminfo. HTTPS uses the system CA store.
 - Build tools: a C17 compiler, GNU Make, and pkg-config.
-- Offline tests: Python 3, the OpenSSL command-line tool, and Linux PTY support.
+- Tests: Python 3, the OpenSSL command-line tool, and Linux PTY support.
 
 On Arch Linux:
 
@@ -97,21 +144,17 @@ On Debian or Ubuntu:
 sudo apt install build-essential pkg-config libcurl4-openssl-dev libxml2-dev libncurses-dev ca-certificates python3 openssl
 ```
 
-## Build and Usage
-
 ```sh
 make
+./build/wabael
 ./build/wabael https://example.com
 ./build/wabael --dump example.com
 ./build/wabael https://example.com | less
-./build/wabael https://example.com > page.txt
 ./build/wabael --help
-./build/wabael --version
 ```
 
-An omitted scheme defaults to HTTPS. Use `make install` to install to
-`/usr/local/bin` and `make uninstall` to remove it. Both accept `PREFIX` and
-`DESTDIR`. Set `CC`, `CFLAGS`, `CPPFLAGS`, and `LDFLAGS` as needed.
+Use `make install` and `make uninstall` with `PREFIX` and `DESTDIR` as
+needed. `CC`, `CFLAGS`, `CPPFLAGS`, and `LDFLAGS` are configurable.
 
 ```sh
 make test
@@ -120,31 +163,32 @@ ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
   make BUILD_DIR=build/debug test
 ```
 
-`make clean` removes the default and debug builds.
-
 ## Current Limitations
 
-The browser starts from a URL and follows links in a single terminal view.
-History and caching last for the session. When an evicted document changes
-between visits, WabAEL restores the nearest available reading position.
-Alt-arrow support varies by terminal, and the bracket shortcuts work
-independently of the Alt encodings.
+Terminal support for Ctrl+Tab, Shift+Enter, and Alt shortcuts varies.
+Single-key alternatives are listed above. A terminal smaller than 24
+columns or seven rows shows a resize prompt. Find applies locale-aware
+single-character case conversion. Complex Unicode case folding and
+canonical normalization can produce different results. There are up to
+4,096 stored matches per tab. Character widths for joined emoji and
+ambiguous-width symbols can vary by terminal.
 
-Rendering accepts `text/html`, `application/xhtml+xml`, and `text/plain`.
-XHTML is processed as HTML. Plain text is treated as UTF-8 and invalid
-bytes are replaced or filtered. The active locale determines character
-widths, which can differ from the terminal font for ambiguous-width
-symbols, long combining sequences, or joined emoji.
+WabAEL renders `text/html`, `application/xhtml+xml`, and `text/plain`.
+It handles XHTML as HTML and treats plain text as UTF-8. Sites that depend
+on scripts, dynamically loaded data, or interactive challenges may show
+a limited page. HTTP and HTTPS transfers retain the 8 MiB decoded body
+limit, certificate validation, and redirect limits.
 
 ## Development Status
 
-WabAEL is at Phase 3, version `0.3.0-dev`. The build, offline tests, PTY
-tests, and sanitizer tests were verified on Debian 13 with GCC 14.2,
-libcurl 8.14.1, libxml2 2.9.14, and ncursesw 6.5. A live GitHub HTTPS
-session loaded successfully. Example Domain, evanwindproof.top, ArchWiki,
-kernel.org, and Wikipedia returned receive errors in the development
-environment. The public source for the personal website was served locally
-to verify navigation between its home page, technology blog, and an article.
+Phase 4 is version `0.4.0-dev`. Debian 13 passed release and sanitizer
+builds, CLI and PTY suites, and local search, tab and cache tests. A live
+GitHub HTTPS session loaded successfully. Example Domain, evanwindproof.top,
+ArchWiki, kernel.org, and Wikipedia returned receive errors from this
+environment. The proxy rejected DuckDuckGo Lite and the official HTML
+search endpoint with CONNECT 403. Search and result navigation were
+verified against local fixtures. Live DuckDuckGo results and Arch Linux
+hardware validation are pending.
 
 See [Architecture](docs/ARCHITECTURE.md) for the data flow and ownership rules.
 

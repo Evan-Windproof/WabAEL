@@ -48,6 +48,13 @@ void cache_put(struct page_cache *cache, uint64_t id, struct browser_page *page)
     cache->bytes += bytes;
 }
 
+void cache_trim(struct page_cache *cache, size_t allowance)
+{
+    while (cache->bytes > allowance) {
+        page_free(remove_entry(cache, 0));
+    }
+}
+
 void cache_clear(struct page_cache *cache)
 {
     while (cache->count) {

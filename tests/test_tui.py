@@ -209,6 +209,14 @@ class Session:
     def wait_text(self, text):
         self.wait_screen(lambda screen: text in screen.text())
 
+    def paste(self, text):
+        self.key(b"\x1b[200~" + text.encode() + b"\x1b[201~")
+
+    def open_address(self, text):
+        self.key(b"\x0c\x15")
+        self.paste(text)
+        self.key(b"\r")
+
     def open_number(self, number):
         self.key(f"{number}\r".encode())
 
@@ -233,7 +241,7 @@ class TuiTests(unittest.TestCase):
             set_size(slave, rows, columns)
             original = termios.tcgetattr(slave)
             with subprocess.Popen(
-                [BINARY, *flags, self.url + path], stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+                [BINARY, *flags, *([self.url + path] if path else [])], stdin=slave, stdout=slave, stderr=subprocess.PIPE,
                 env={**ENVIRONMENT, "TERM": term, "LC_ALL": "C.UTF-8"},
             ) as process:
                 session = Session(master, slave, process, rows, columns)
@@ -262,7 +270,7 @@ class TuiTests(unittest.TestCase):
             self.assertEqual(ui.screen.styles("[1]"), {(37, False)})
             self.assertEqual(ui.screen.styles("linked words"), {(36, False)})
             self.assertEqual(ui.screen.styles("multiple lines"), {(36, False)})
-            self.assertEqual(ui.screen.styles("0.3.0-dev"), {(37, False)})
+            self.assertEqual(ui.screen.styles("0.4.0-dev"), {(37, False)})
             self.assertIn("cafe\u0301", ui.screen.text())
 
             ui.key(b"\x1bOA")  # Up at the top
@@ -543,6 +551,203 @@ class TuiTests(unittest.TestCase):
             ui.open_number(9)
             ui.wait_text("Query destination")
             ui.key(b"q")
+
+
+    def test_home_address_editing_and_privacy(self):
+        template = self.url + "/browse/search?q={query}"
+        requests = self.server.requests.copy()
+        with self.terminal(None, columns=73, flags=("--search-url", template)) as ui:
+            ui.wait_text("wabael://home")
+            ui.wait_text("The Web, in its purest form.")
+            self.assertEqual(self.server.requests, requests)
+
+            ui.key(b"\r")
+            ui.wait_text("Enter Confirm")
+            ui.paste("日本 語Q")
+            ui.wait_text("Q")
+            ui.key(b"\x1bOD\x1b[3~")
+            ui.wait_screen(lambda scr: "Q" not in scr.line(1))
+            ui.key(b"\x17")
+            ui.wait_text("URL: 日 本")
+            ui.key(b"\x1bOH\x1bOF\x01\x05\x1b")
+            ui.wait_text("wabael://home")
+            self.assertEqual(self.server.requests, requests)
+
+            ui.open_address("wabael://home")
+            ui.wait_text("Unsupported URL scheme")
+            ui.open_address("file:///etc/hosts")
+            ui.wait_text("Unsupported URL scheme")
+            ui.open_address("")
+            ui.wait_text("Enter an address or search query")
+            ui.open_address(self.url + "/browse/reading")
+            ui.wait_text("Reading fixture")
+            ui.open_address(self.url + "/browse/missing")
+            ui.wait_text("HTTP status 404")
+            self.assertIn("Reading fixture", ui.screen.text())
+            self.assertFalse(any(path.startswith("/browse/search") and
+                                 self.server.requests[path] > requests[path]
+                                 for path in self.server.requests))
+            ui.key(b"\x1b[1;3H")
+            ui.wait_text("wabael://home")
+            ui.key(b"[")
+            ui.wait_text("Reading fixture")
+            ui.key(b"H")
+            ui.wait_text("wabael://home")
+            ui.key(b"q")
+
+    def test_search_results_history_and_unavailable_provider(self):
+        template = self.url + "/browse/search?q={query}"
+        with self.terminal(None, columns=77, flags=("--search-url", template)) as ui:
+            ui.wait_text("Custom search")
+            ui.open_address("如何开发操作系统")
+            ui.wait_text("Reading result [1]")
+            query_path = "/browse/search?q=%E5%A6%82%E4%BD%95%E5%BC%80%E5%8F%91%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F"
+            self.assertGreater(self.server.requests[query_path], 0)
+            ui.key(b"\t\r")
+            ui.wait_text("Reading fixture")
+            ui.key(b"[")
+            ui.wait_text("Reading result [1]")
+            ui.open_address("? example.com +&")
+            ui.wait_text("Reading result [1]")
+            path = "/browse/search?q=example.com%20%2B%26"
+            ui.wait_screen(lambda _: self.server.requests[path] > 0)
+            ui.open_address("unavailable")
+            ui.wait_text("HTTP status 429")
+            self.assertIn("Reading result [1]", ui.screen.text())
+            ui.key(b"q")
+
+    def test_tab_keys_new_links_and_independent_history(self):
+        with self.terminal("/nav/start", rows=13, columns=70) as ui:
+            ui.wait_text("Page A")
+            ui.key(b"\t")
+            ui.wait_text("Link: " + self.url + "/nav/target/b")
+            ui.key(b"\x1b[13;2u")
+            ui.wait_screen(lambda scr: scr.line(1).endswith("/nav/target/b"))
+            ui.wait_text("[2")
+            ui.open_number(1)
+            ui.wait_text("Page C")
+            ui.key(b"\x1b[9;6u")
+            ui.wait_screen(lambda scr: scr.line(1).endswith("/nav/site/a"))
+            ui.wait_text("Link: " + self.url + "/nav/target/b")
+            ui.key(b"[")
+            ui.wait_text("No back page")
+            ui.key(b"\x1b[9;5u")
+            ui.wait_screen(lambda scr: scr.line(1).endswith("/nav/target/c"))
+            ui.key(b"[")
+            ui.wait_screen(lambda scr: scr.line(1).endswith("/nav/target/b"))
+            ui.key(b"\x1b1")
+            ui.wait_screen(lambda scr: scr.line(1).endswith("/nav/site/a"))
+            ui.key(b"T")
+            ui.wait_text("[3")
+            ui.wait_screen(lambda scr: scr.line(1).endswith("/nav/target/b"))
+            ui.key(b"x\x17")
+            ui.wait_screen(lambda scr: scr.line(1).endswith("/nav/site/a"))
+            ui.key(b"x")
+            ui.wait_text("wabael://home")
+            ui.key(b"q")
+
+    def test_find_matches_wrap_resize_and_remain_with_tab(self):
+        with self.terminal("/browse/reading", rows=18, columns=35) as ui:
+            ui.wait_text("Reading fixture")
+            ui.key(b"/")
+            ui.paste("operating system development")
+            ui.key(b"\r")
+            ui.wait_text("Find: 1 / 2")
+            self.assertTrue(ui.screen.selected("OPERATING"))
+            self.assertTrue(ui.screen.selected("DEVELOPMENT"))
+            ui.key(b"N")
+            ui.wait_text("Find: 2 / 2")
+            ui.key(b"n")
+            ui.wait_text("Find: 1 / 2")
+            ui.resize(16, 63)
+            ui.wait_text("Find: 1 / 2")
+            ui.key(b"\x06\x15")
+            ui.paste("中文")
+            ui.key(b"\r")
+            ui.wait_text("Find: 1 / 2")
+            ui.key(b"n")
+            ui.wait_text("Find: 2 / 2")
+            ui.key(b"\x14")
+            ui.wait_text("wabael://home")
+            self.assertNotIn("Find: 2 / 2", ui.screen.text())
+            ui.key(b"{")
+            ui.wait_text("Find: 2 / 2")
+            ui.key(b"/\x15")
+            ui.paste("hidden test string")
+            ui.key(b"\r")
+            ui.wait_text("Find: No matches")
+            ui.key(b"\x1b")
+            ui.wait_screen(lambda scr: "Find:" not in scr.text())
+            ui.key(b"}")
+            ui.wait_text("wabael://home")
+            ui.key(b"q")
+
+    def test_background_request_ownership_and_close_cancels(self):
+        self.server.background_started.clear()
+        self.server.background_release.clear()
+        self.server.slow_started.clear()
+        self.server.cancel_seen.clear()
+        with self.terminal(None, columns=77) as ui:
+            ui.wait_text("wabael://home")
+            ui.key(b"t")
+            ui.wait_text("[2 Home]")
+            ui.open_address(self.url + "/browse/background")
+            ui.wait_text("Esc Cancel")
+            self.assertTrue(self.server.background_started.wait(2))
+            ui.key(b"\x1b1x")
+            ui.wait_text("Esc Cancel")
+            ui.key(b"t")
+            ui.wait_text("wabael://home")
+            count = self.server.requests["/browse/missing"]
+            ui.open_address(self.url + "/browse/missing")
+            ui.wait_text("Another tab is loading")
+            self.assertEqual(self.server.requests["/browse/missing"], count)
+            self.server.background_release.set()
+            ui.wait_text("Async Result")
+            self.assertTrue(ui.screen.line(1).endswith("wabael://home"))
+            ui.key(b"{")
+            ui.wait_text("Background document")
+
+            ui.open_address(self.url + "/nav/slow")
+            ui.wait_text("Esc Cancel")
+            self.assertTrue(self.server.slow_started.wait(2))
+            ui.key(b"\x17")
+            ui.wait_text("wabael://home")
+            self.assertTrue(self.server.cancel_seen.wait(2))
+            ui.key(b"q")
+
+    def test_shared_cache_evicts_inactive_tab_and_preserves_position(self):
+        first = "/browse/large/A"
+        initial = self.server.requests[first]
+        with self.terminal(first, rows=10, columns=65) as ui:
+            ui.wait_text(f"Large A visit {initial + 1}")
+            ui.key(b"j")
+            ui.wait_top(2)
+            ui.key(b"t")
+            ui.wait_text("wabael://home")
+            ui.open_address(self.url + "/browse/large/B")
+            ui.wait_text("Large B visit")
+            ui.key(b"t")
+            ui.wait_text("wabael://home")
+            ui.key(b"\x1b1")
+            ui.wait_screen(lambda scr: scr.line(1).endswith(first))
+            ui.wait_top(2)
+            self.assertEqual(self.server.requests[first], initial + 2)
+            self.assertIn("Saved row", ui.screen.text())
+            ui.key(b"q")
+
+    def test_tab_limit_and_oversized_paste(self):
+        with self.terminal(None, columns=77) as ui:
+            ui.wait_text("wabael://home")
+            ui.key(b"t" * 17)
+            ui.wait_text("Tab limit reached")
+            self.assertIn("[16 Home]", ui.screen.text())
+            ui.key(b"\x0c")
+            ui.paste("中" * 5800 + "hidden tail")
+            ui.wait_screen(lambda scr: "中" in scr.line(1))
+            self.assertNotIn("hidden tail", ui.screen.line(1))
+            self.assertNotIn("�", ui.screen.line(1))
+            ui.key(b"\x1bq")
 
 
 if __name__ == "__main__":

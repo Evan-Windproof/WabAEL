@@ -1,4 +1,5 @@
 #include "page.h"
+#include "search.h"
 #include "tui.h"
 #include "url.h"
 #include "utils.h"
@@ -11,12 +12,36 @@
 
 static void usage(FILE *output)
 {
-    fputs("Usage: wabael [--dump | -d] <URL>\n"
+    fputs("Usage: wabael [--search-url TEMPLATE] [--dump | -d] [URL | --search QUERY]\n"
           "       wabael --help | -h\n"
           "       wabael --version | -v\n"
-          "\nBrowse HTTP or HTTPS pages. URLs without a scheme use HTTPS.\n"
-          "Use --dump to print plain text, as when input or output is redirected.\n",
+          "\nWithout a URL, open the home page in an interactive terminal.\n"
+          "Use Ctrl+L to enter an address or query. URLs without a scheme use HTTPS.\n"
+          "--search-url sets an HTTP(S) search template with {query} in a query value.\n"
+          "--dump prints plain text, as when input or output is redirected.\n",
           output);
+}
+
+static void diagnostic(const char *error)
+{
+    fputs("wabael: ", stderr);
+    write_safe_text(stderr, error, strlen(error));
+    fputc('\n', stderr);
+}
+
+static bool dump_url(const char *url)
+{
+    struct http_response response;
+    char error[HTTP_ERROR_SIZE];
+    bool success = http_get(url, &response, error);
+    if (success) {
+        success = page_render(stdout, NULL, &response, error);
+        http_response_free(&response);
+    }
+    if (!success) {
+        diagnostic(error);
+    }
+    return success;
 }
 
 int main(int argc, char **argv)
@@ -29,47 +54,64 @@ int main(int argc, char **argv)
         puts("WabAEL " WABAEL_VERSION);
         return EXIT_SUCCESS;
     }
-    bool dump = argc == 3 && (strcmp(argv[1], "--dump") == 0 || strcmp(argv[1], "-d") == 0);
-    if ((!dump && argc != 2) || argv[dump ? 2 : 1][0] == '-') {
+
+    bool dump = false;
+    const char *argument = NULL;
+    const char *query = NULL;
+    const char *search_template = NULL;
+    for (int index = 1; index < argc; ++index) {
+        const char *option = argv[index];
+        if (!dump && (strcmp(option, "--dump") == 0 || strcmp(option, "-d") == 0)) {
+            dump = true;
+        } else if (!search_template && strcmp(option, "--search-url") == 0 && index + 1 < argc) {
+            search_template = argv[++index];
+        } else if (!argument && !query && strcmp(option, "--search") == 0 && index + 1 < argc) {
+            query = argv[++index];
+        } else if (!argument && !query && *option != '-') {
+            argument = option;
+        } else {
+            usage(stderr);
+            return EXIT_FAILURE;
+        }
+    }
+
+    bool interactive = !dump && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
+    if (!interactive && !argument && !query) {
         usage(stderr);
         return EXIT_FAILURE;
     }
-
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
-        fputs("wabael: unable to initialize libcurl\n", stderr);
+        diagnostic("unable to initialize libcurl");
         return EXIT_FAILURE;
     }
     xmlInitParser();
 
-    char *url;
-    enum url_status status = url_from_argument(argv[dump ? 2 : 1], &url);
-    bool success = false;
-    if (status == URL_OK) {
-        if (!dump && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
-            success = tui_run(url);
-        } else {
-            struct http_response response;
-            char error[HTTP_ERROR_SIZE];
-            if (http_get(url, &response, error)) {
-                success = page_render(stdout, NULL, &response, error);
-                http_response_free(&response);
-            }
-            if (!success) {
-                fputs("wabael: ", stderr);
-                write_safe_text(stderr, error, strlen(error));
-                fputc('\n', stderr);
-            }
+    struct search_provider provider = search_default;
+    const char *error = NULL;
+    char *url = NULL;
+    if (search_template && !search_set_provider(&provider, search_template)) {
+        error = "invalid search URL template";
+    } else if (query) {
+        search_url(&provider, query, &url, &error);
+    } else if (argument) {
+        enum url_status status = url_from_argument(argument, &url);
+        if (status != URL_OK) {
+            error = status == URL_INVALID ? "invalid HTTP or HTTPS URL" : "unable to allocate URL";
         }
-        free(url);
+    }
+
+    bool success = false;
+    if (error) {
+        diagnostic(error);
     } else {
-        fputs(status == URL_INVALID ? "wabael: invalid HTTP or HTTPS URL\n" :
-              "wabael: unable to allocate URL\n", stderr);
+        success = interactive ? tui_run(url, &provider) : dump_url(url);
     }
     if (fflush(stdout) == EOF && success) {
-        fputs("wabael: unable to write output\n", stderr);
+        diagnostic("unable to write output");
         success = false;
     }
 
+    free(url);
     xmlCleanupParser();
     curl_global_cleanup();
     return success ? EXIT_SUCCESS : EXIT_FAILURE;

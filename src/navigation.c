@@ -1,4 +1,5 @@
 #include "navigation.h"
+#include "home.h"
 #include "url.h"
 #include "utils.h"
 
@@ -40,7 +41,7 @@ static bool history_references(const struct navigation *nav, uint64_t id)
 static void discard_if_unreferenced(struct navigation *nav, uint64_t id)
 {
     if (!history_references(nav, id)) {
-        page_free(cache_take(&nav->cache, id));
+        page_free(cache_take(&nav->store->cache, id));
     }
 }
 
@@ -91,7 +92,7 @@ static void retain_previous(struct navigation *nav, struct browser_page *old, ui
 {
     if (old) {
         if (history_references(nav, old_id)) {
-            cache_put(&nav->cache, old_id, old);
+            cache_put(&nav->store->cache, old_id, old);
         } else {
             page_free(old);
         }
@@ -109,6 +110,16 @@ static bool build_layout(struct navigation *nav, const struct browser_page *page
     return false;
 }
 
+static void enforce_budget(struct navigation *nav)
+{
+    if (nav->active) {
+        nav->store->active_bytes = (nav->page ? page_memory(nav->page) : 0) +
+                                   nav->layout.capacity * sizeof(*nav->layout.lines);
+    }
+    size_t used = nav->store->active_bytes + FIND_RESERVE;
+    cache_trim(&nav->store->cache, used < RESIDENT_BYTES ? RESIDENT_BYTES - used : 0);
+}
+
 bool navigation_resize(struct navigation *nav, unsigned width)
 {
     if (nav->width != width && nav->page) {
@@ -120,6 +131,7 @@ bool navigation_resize(struct navigation *nav, unsigned width)
         nav->layout = layout;
     }
     nav->width = width;
+    enforce_budget(nav);
     return true;
 }
 
@@ -127,6 +139,11 @@ static void start(struct navigation *nav, const char *url, enum navigation_actio
                   size_t index)
 {
     if (nav->pending.request) {
+        return;
+    }
+
+    if (nav->store->loading_tab) {
+        navigation_message(nav, "Another tab is loading", false);
         return;
     }
 
@@ -149,6 +166,7 @@ static void start(struct navigation *nav, const char *url, enum navigation_actio
         return;
     }
     nav->pending = (struct pending_navigation){request, copy, action, index};
+    nav->store->loading_tab = nav->tab_id;
     navigation_message(nav, "", false);
 }
 
@@ -171,24 +189,29 @@ static void jump_anchor(struct navigation *nav, const char *target, const char *
     navigation_message(nav, "", false);
 }
 
-void navigation_open_link(struct navigation *nav, size_t number)
+void navigation_open_url(struct navigation *nav, const char *target)
 {
     if (nav->pending.request) {
         return;
     }
-    if (!nav->page || number == 0 || number > nav->page->document.link_count) {
-        navigation_message(nav, "Link number not found", true);
-        return;
-    }
-
-    const char *target = nav->page->document.links[number - 1].url;
     const char *fragment = strchr(target, '#');
-    if (fragment && url_same_document(target, nav->page->url)) {
+    if (nav->page && fragment && url_same_document(target, nav->page->url)) {
         jump_anchor(nav, target, fragment + 1);
     } else {
         start(nav, target, NAV_OPEN, 0);
     }
 }
+
+void navigation_open_link(struct navigation *nav, size_t number)
+{
+    if (!nav->page || number == 0 || number > nav->page->document.link_count) {
+        navigation_message(nav, "Link number not found", true);
+        return;
+    }
+    navigation_open_url(nav, nav->page->document.links[number - 1].url);
+}
+
+static void visit_home(struct navigation *nav, enum navigation_action action, size_t index);
 
 void navigation_travel(struct navigation *nav, bool forward)
 {
@@ -202,10 +225,14 @@ void navigation_travel(struct navigation *nav, bool forward)
     size_t index = forward ? nav->current + 1 : nav->current - 1;
     const struct history_entry *target = &nav->history[index];
     uint64_t old_id = navigation_entry(nav)->document_id;
-    if (target->document_id != old_id) {
-        const struct browser_page *cached = cache_peek(&nav->cache, target->document_id);
+    if (!nav->page || target->document_id != old_id) {
+        const struct browser_page *cached = cache_peek(&nav->store->cache, target->document_id);
         if (!cached) {
-            start(nav, target->request_url, NAV_HISTORY, index);
+            if (strcmp(target->request_url, HOME_URL) == 0) {
+                visit_home(nav, NAV_HISTORY, index);
+            } else {
+                start(nav, target->request_url, NAV_HISTORY, index);
+            }
             return;
         }
         struct text_layout layout = {0};
@@ -213,27 +240,39 @@ void navigation_travel(struct navigation *nav, bool forward)
             return;
         }
         struct browser_page *old = nav->page;
-        nav->page = cache_take(&nav->cache, target->document_id);
+        nav->page = cache_take(&nav->store->cache, target->document_id);
         layout_free(&nav->layout);
         nav->layout = layout;
         retain_previous(nav, old, old_id);
     }
 
     nav->current = index;
+    nav->needs_restore = false;
     nav->changed = true;
+    enforce_budget(nav);
     navigation_message(nav, "", false);
 }
 
 void navigation_reload(struct navigation *nav)
 {
+    if (nav->pending.request) {
+        return;
+    }
     const struct history_entry *entry = navigation_entry(nav);
-    start(nav, entry ? entry->request_url : nav->initial_url, entry ? NAV_RELOAD : NAV_OPEN,
-          nav->current);
+    const char *url = entry ? entry->request_url : nav->initial_url;
+    if (!url || strcmp(url, HOME_URL) == 0) {
+        visit_home(nav, entry ? NAV_RELOAD : NAV_OPEN, nav->current);
+    } else {
+        start(nav, url, entry ? NAV_RELOAD : NAV_OPEN, nav->current);
+    }
 }
 
 static void clear_request(struct navigation *nav)
 {
-    http_request_free(nav->pending.request);
+    if (nav->pending.request) {
+        http_request_free(nav->pending.request);
+        nav->store->loading_tab = 0;
+    }
     free(nav->pending.url);
     nav->pending = (struct pending_navigation){0};
 }
@@ -265,24 +304,23 @@ static char *final_url(const char *effective, const char *requested)
     return result;
 }
 
-static void commit_response(struct navigation *nav, struct browser_page *page)
+static void commit_response(struct navigation *nav, struct browser_page *page,
+                            const char *requested, enum navigation_action action, size_t index)
 {
     struct text_layout layout = {0};
-    char *effective = final_url(page->url, nav->pending.url);
-    if (!effective || nav->last_id == UINT64_MAX) {
+    char *effective = final_url(page->url, requested);
+    if (!effective || nav->store->last_document == UINT64_MAX) {
         navigation_message(nav, "unable to save final URL or history", true);
         free(effective);
         page_free(page);
         return;
     }
-    if (!build_layout(nav, page, &layout, nav->width)) {
+    if (nav->active && !build_layout(nav, page, &layout, nav->width)) {
         free(effective);
         page_free(page);
         return;
     }
 
-    enum navigation_action action = nav->pending.action;
-    size_t index = nav->pending.index;
     struct reading_position pos = {0};
     bool missing_anchor = false;
     if (action != NAV_OPEN) {
@@ -290,7 +328,7 @@ static void commit_response(struct navigation *nav, struct browser_page *page)
         if (pos.offset > page->document.length) {
             pos.offset = page->document.length;
         }
-        if (action == NAV_RELOAD && pos.link) {
+        if (action == NAV_RELOAD && nav->page && pos.link) {
             const char *selected = nav->page->document.links[pos.link - 1].url;
             pos.link = 0;
             for (size_t link = 0; link < page->document.link_count; ++link) {
@@ -309,8 +347,8 @@ static void commit_response(struct navigation *nav, struct browser_page *page)
     }
 
     struct history_entry entry;
-    uint64_t id = nav->last_id + 1;
-    if (!make_entry(&entry, nav->pending.url, effective, page, id, pos)) {
+    uint64_t id = nav->store->last_document + 1;
+    if (!make_entry(&entry, requested, effective, page, id, pos)) {
         navigation_message(nav, "unable to allocate history entry", true);
         layout_free(&layout);
         free(effective);
@@ -326,12 +364,17 @@ static void commit_response(struct navigation *nav, struct browser_page *page)
     } else {
         replace_history(nav, index, entry);
     }
-    nav->last_id = id;
-    nav->page = page;
+    nav->store->last_document = id;
+    nav->page = nav->active ? page : NULL;
     layout_free(&nav->layout);
     nav->layout = layout;
     retain_previous(nav, old, old_id);
+    if (!nav->active) {
+        cache_put(&nav->store->cache, id, page);
+    }
+    nav->needs_restore = false;
     nav->changed = true;
+    enforce_budget(nav);
     navigation_message(nav, missing_anchor ? "Anchor not found" : "", missing_anchor);
 }
 
@@ -346,7 +389,8 @@ void navigation_update(struct navigation *nav)
         struct browser_page *page = page_create(&response, nav->message);
         http_response_free(&response);
         if (page) {
-            commit_response(nav, page);
+            commit_response(nav, page, nav->pending.url, nav->pending.action,
+                            nav->pending.index);
         } else {
             nav->error = true;
         }
@@ -356,13 +400,82 @@ void navigation_update(struct navigation *nav)
     clear_request(nav);
 }
 
+static void visit_home(struct navigation *nav, enum navigation_action action, size_t index)
+{
+    struct browser_page *page = home_page(nav->store->provider);
+    if (page) {
+        commit_response(nav, page, HOME_URL, action, index);
+    } else {
+        navigation_message(nav, "Unable to build the home page", true);
+    }
+}
+
+bool navigation_is_home(const struct navigation *nav)
+{
+    const struct history_entry *entry = navigation_entry(nav);
+    return entry && strcmp(entry->final_url, HOME_URL) == 0;
+}
+
+void navigation_home(struct navigation *nav)
+{
+    if (!nav->pending.request && (!navigation_is_home(nav) || !nav->page)) {
+        visit_home(nav, navigation_is_home(nav) ? NAV_HISTORY : NAV_OPEN, nav->current);
+    }
+}
+
+void navigation_restore(struct navigation *nav)
+{
+    if (nav->needs_restore && !nav->pending.request && !nav->store->loading_tab) {
+        nav->needs_restore = false;
+        const struct history_entry *entry = navigation_entry(nav);
+        if (navigation_is_home(nav)) {
+            visit_home(nav, NAV_HISTORY, nav->current);
+        } else {
+            start(nav, entry->request_url, NAV_HISTORY, nav->current);
+        }
+    }
+}
+
+void navigation_activate(struct navigation *nav, unsigned width)
+{
+    nav->active = true;
+    nav->width = width;
+    const struct history_entry *entry = navigation_entry(nav);
+    if (entry && !nav->page) {
+        const struct browser_page *cached = cache_peek(&nav->store->cache, entry->document_id);
+        if (cached && build_layout(nav, cached, &nav->layout, width)) {
+            nav->page = cache_take(&nav->store->cache, entry->document_id);
+        } else if (!cached) {
+            nav->needs_restore = true;
+            navigation_restore(nav);
+        }
+    }
+    nav->changed = true;
+    enforce_budget(nav);
+}
+
+void navigation_suspend(struct navigation *nav)
+{
+    if (nav->page) {
+        retain_previous(nav, nav->page, navigation_entry(nav)->document_id);
+        nav->page = NULL;
+    }
+    layout_free(&nav->layout);
+    nav->store->active_bytes = 0;
+    nav->active = false;
+    nav->needs_restore = false;
+}
+
 void navigation_free(struct navigation *nav)
 {
     clear_request(nav);
     for (size_t index = 0; index < nav->count; ++index) {
+        page_free(cache_take(&nav->store->cache, nav->history[index].document_id));
         entry_free(&nav->history[index]);
     }
     page_free(nav->page);
-    cache_clear(&nav->cache);
     layout_free(&nav->layout);
+    if (nav->active) {
+        nav->store->active_bytes = 0;
+    }
 }
