@@ -124,6 +124,13 @@ static void boundary_checks(void)
     assert(!input_insert(&input, L'\u200e', INPUT_LIMIT));
     char *url = NULL;
     assert(url_from_argument("https://example.org/\u202Efile", &url) == URL_INVALID);
+    const char *base = "https://example.org/pages/index.html?q=one%20two#old";
+    assert(url_resolve(base, " #new part%20two ", &url) == URL_OK);
+    assert(!strcmp(url, "https://example.org/pages/index.html?q=one%20two#new%20part%20two"));
+    free(url);
+    assert(url_resolve(base, "#", &url) == URL_OK);
+    assert(!strcmp(url, "https://example.org/pages/index.html?q=one%20two#"));
+    free(url);
     assert(!url_https("https://"));
     assert(url_https("HTTPS://example.org"));
     struct browser_config config;

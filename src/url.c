@@ -91,6 +91,32 @@ enum url_status url_from_argument(const char *argument, char **result)
     return finish(url, code, result);
 }
 
+/* Older libcurl versions drop the filename when resolving a fragment-only URL. */
+static CURLUcode resolve_fragment(CURLU *url, const char *fragment, size_t length)
+{
+    char *base = NULL;
+    CURLUcode code = curl_url_get(url, CURLUPART_URL, &base, 0);
+    if (code != CURLUE_OK) {
+        return code;
+    }
+    size_t base_length = strcspn(base, "#");
+    if (base_length + length > URL_MAX_LENGTH) {
+        curl_free(base);
+        return CURLUE_MALFORMED_INPUT;
+    }
+    char *absolute = malloc(base_length + length + 1);
+    if (!absolute) {
+        curl_free(base);
+        return CURLUE_OUT_OF_MEMORY;
+    }
+    memcpy(absolute, base, base_length);
+    memcpy(absolute + base_length, fragment, length + 1);
+    curl_free(base);
+    code = curl_url_set(url, CURLUPART_URL, absolute, CURLU_URLENCODE);
+    free(absolute);
+    return code;
+}
+
 enum url_status url_resolve(const char *base, const char *reference, char **result)
 {
     *result = NULL;
@@ -129,7 +155,8 @@ enum url_status url_resolve(const char *base, const char *reference, char **resu
     }
     CURLUcode code = curl_url_set(url, CURLUPART_URL, base, 0);
     if (code == CURLUE_OK && length) {
-        code = curl_url_set(url, CURLUPART_URL, trimmed, CURLU_URLENCODE);
+        code = trimmed[0] == '#' ? resolve_fragment(url, trimmed, length)
+                                : curl_url_set(url, CURLUPART_URL, trimmed, CURLU_URLENCODE);
     }
     bool empty_fragment = length && trimmed[length - 1] == '#' &&
                           strchr(trimmed, '#') == trimmed + length - 1;

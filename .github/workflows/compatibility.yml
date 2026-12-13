@@ -50,6 +50,7 @@ jobs:
               dnf install -y
               gcc make git pkgconf-pkg-config
               libcurl-devel libxml2-devel
+              glibc-gconv-extra
               ncurses-devel python3 openssl
               ca-certificates tar gzip
 
@@ -59,6 +60,7 @@ jobs:
               zypper --non-interactive install
               gcc make git pkg-config
               libcurl-devel libxml2-devel
+              glibc-gconv-modules-extra
               ncurses-devel python3 openssl
               ca-certificates tar gzip
 

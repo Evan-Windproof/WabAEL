@@ -23,6 +23,25 @@ GNU_RELRO, NOW flags, stack checking and fortified calls. For optional
 Memcheck run `valgrind --leak-check=full --error-exitcode=1 build/test_browsing`
 and repeat for test_layout and test_cache with matching libc debug symbols.
 
+## Linux compatibility matrix
+
+The [Linux Compatibility workflow](../.github/workflows/compatibility.yml)
+builds WabAEL, runs the full test suite, checks the binary's version and
+dynamic libraries, and exercises staged installation and uninstallation on
+Arch Linux, Debian 13, Ubuntu 24.04 LTS, Fedora 43, and openSUSE Tumbleweed.
+The [Browser checks workflow](../.github/workflows/checks.yml) separately
+tests GCC and Clang on Debian and Arch and runs GCC analysis and sanitizer
+checks.
+
+The legacy HTML tests check that both an HTTP charset and an HTML meta
+charset decode Shift_JIS to the same UTF-8 text. Fedora 43 and openSUSE
+Tumbleweed ship libxml2 builds that use glibc's iconv for this conversion.
+Their minimal container images omit the Shift_JIS converter. Install
+`glibc-gconv-extra` on Fedora or `glibc-gconv-modules-extra` on openSUSE
+for legacy encodings on those systems. The compatibility workflow installs
+these packages only on the two affected distributions. WabAEL uses the
+system libxml2 and adds no linked libraries for this support.
+
 ## Local evidence for 0.7.0-dev
 
 The baseline passed three C programs and 18 CLI, 21 PTY, nine profile

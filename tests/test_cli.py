@@ -255,10 +255,14 @@ class BrowserTests(unittest.TestCase):
         return result.stdout
 
     def failure(self, argument, message):
+        result = self.failed_request(argument)
+        self.assertIn(message, result.stderr)
+
+    def failed_request(self, argument):
         result = self.run_browser(argument)
         self.assertGreater(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, b"")
-        self.assertIn(message, result.stderr)
+        return result
 
     def test_cli_options(self):
         for flag in ("--help", "-h"):
@@ -407,7 +411,11 @@ class BrowserTests(unittest.TestCase):
         with socket.socket() as closed_socket:
             closed_socket.bind(("127.0.0.1", 0))
             port = closed_socket.getsockname()[1]
-            self.failure(f"http://127.0.0.1:{port}", b"Could not connect")
+            result = self.failed_request(f"http://127.0.0.1:{port}")
+            self.assertIn(result.stderr, (
+                b"wabael: Could not connect to server\n",
+                b"wabael: Couldn't connect to server\n",
+            ))
 
     def test_redirect_limit_and_protocol(self):
         self.assertEqual(self.success(self.url + "/chain/0"), "Hello, 世界\n".encode())
